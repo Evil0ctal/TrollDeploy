@@ -13,3 +13,11 @@ anyhow = "1"
 thiserror = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+idevice = { version = "0.1", default-features = false, features = [
+    "ring",
+    "usbmuxd",
+    "installation_proxy",
+    "mobilebackup2",
+    "diagnostics_relay",
+] }
+tokio = { version = "1", features = ["full"] }

@@ -1,0 +1,10 @@
+TrollDeploy is built on prior work by the TrollRestore / sparserestore community and the TrollStore project. The following upstream contributions are gratefully acknowledged.
+
+- JJTech — sparserestore (the main library used to restore the TrollHelper binary)
+- Nathan (verygenericname) — turning sparserestore into a TrollStore installer
+- Mike (TheMasterOfMike), Dhinak G — various improvements to the installer
+- doronz88 — pymobiledevice3
+- opa334, Alfie — TrollStore
+- Aaronp613 — minor improvements
+
+Upstream TrollRestore is MIT-licensed; upstream copyright holders retain all rights to their contributions. This project (TrollDeploy) is MIT-licensed separately; see LICENSE.

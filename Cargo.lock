@@ -1947,11 +1947,13 @@ name = "trolldeploy-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bitflags",
  "dirs",
  "hex",
  "idevice",
  "plist",
  "reqwest",
+ "sha1",
  "sha2",
  "tempfile",
  "thiserror 1.0.69",

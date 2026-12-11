@@ -1,5 +1,6 @@
 #![warn(clippy::all, clippy::pedantic)]
 
+pub mod backup;
 pub mod error;
 pub mod helper;
 pub mod telemetry;

@@ -6,18 +6,18 @@ TrollDeploy: a maintained, Rust-native successor to TrollRestore with batch inst
 
 ## Overview
 
-TrollDeploy installs the TrollStore persistence helper on supported iOS/iPadOS devices by reusing the sparse-restore primitive from the upstream TrollRestore project. It adds first-class batch installation: one operator workstation can install onto many connected devices in parallel.
+TrollDeploy installs the TrollStore persistence helper on supported iOS/iPadOS devices by reusing the sparse-restore primitive from the upstream TrollRestore project. The v1 goal is first-class batch installation: one operator workstation installing onto many connected devices in parallel. Batch mode is planned for Phase 3; Phase 1 ships single-device install only.
 
 It is written in Rust so that each target ships as a single binary with no Python runtime and no bundled OpenSSL or libimobiledevice FFI. The core logic lives in a shared library, `trolldeploy-core`, used by both the CLI (`trolldeploy`) and the planned desktop GUI (`trolldeploy-gui`).
 
-It is aimed at operators doing multi-device deployments, such as workshops, repair shops and device labs. v1 is USB only and assumes every target device is already paired ("Trust This Computer") with the workstation. `trolldeploy list` and `trolldeploy doctor` report unpaired devices.
+It is aimed at operators doing multi-device deployments, such as workshops, repair shops and device labs. v1 is USB only and assumes every target device is already paired ("Trust This Computer") with the workstation. `trolldeploy list` reports connected devices; a `trolldeploy doctor` command that diagnoses pairing and environment problems is planned for Phase 5.
 
 ## Supported devices
 
 | Platform | Supported versions |
 |----------|--------------------|
 | iOS / iPadOS 15.2 – 16.7 | 15.2 through 16.7 build 20H18 (RC) |
-| iOS / iPadOS 17.0 | Builds 21A326, 21A327, 21A329, 21A331 |
+| iOS / iPadOS 17.0 | Builds 21A326 / 21A327 / 21A329 / 21A331 |
 
 Other versions, including iOS 14 and 15.0–15.1.1, are not supported.
 
@@ -43,7 +43,7 @@ trolldeploy install --udid <UDID> --app Tips
 
 Installs the TrollStore helper on a single device, identified by its UDID, by replacing the Tips system app. `install` requires `--udid` (or `--config`) and exits with code 2 if neither is given.
 
-Planned: batch fan-out across all connected devices via `trolldeploy watch` is not available in Phase 1.
+Batch fan-out across all connected devices via `trolldeploy watch` is planned for Phase 3.
 
 ## Build from source
 

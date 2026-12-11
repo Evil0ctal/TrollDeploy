@@ -41,7 +41,9 @@ Lists connected devices with their iOS version, support verdict and UDID.
 trolldeploy install --udid <UDID> --app Tips
 ```
 
-Installs the TrollStore helper on the given device by replacing the Tips system app. Omit `--udid` to target every supported connected device.
+Installs the TrollStore helper on a single device, identified by its UDID, by replacing the Tips system app. `install` requires `--udid` (or `--config`) and exits with code 2 if neither is given.
+
+Planned: batch fan-out across all connected devices via `trolldeploy watch` is not available in Phase 1.
 
 ## Build from source
 

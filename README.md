@@ -47,7 +47,7 @@ Batch fan-out across all connected devices via `trolldeploy watch` is planned fo
 
 ## Build from source
 
-`rust-toolchain.toml` pins Rust 1.81.0; rustup picks it up automatically. Add the target for your platform and build:
+`rust-toolchain.toml` pins Rust 1.85.0; rustup picks it up automatically. Add the target for your platform and build:
 
 ```sh
 # Windows x64

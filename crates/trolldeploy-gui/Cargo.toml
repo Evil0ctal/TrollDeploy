@@ -1,0 +1,16 @@
+[package]
+name = "trolldeploy-gui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "TrollDeploy gui"
+
+[[bin]]
+name = "trolldeploy-gui"
+path = "src/main.rs"
+
+[dependencies]
+trolldeploy-core = { path = "../trolldeploy-core" }

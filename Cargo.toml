@@ -1,0 +1,11 @@
+[workspace]
+members = ["crates/*"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.81"
+license = "MIT"
+authors = ["Evil0ctal <adam@tikhub.io>"]
+repository = "https://github.com/Evil0ctal/TrollDeploy"

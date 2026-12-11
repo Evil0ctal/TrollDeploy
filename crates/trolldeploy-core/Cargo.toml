@@ -22,3 +22,4 @@ idevice = { version = "0.1", default-features = false, features = [
     "pair",
 ] }
 tokio = { version = "1", features = ["full"] }
+plist = "1"

@@ -30,7 +30,6 @@ pub enum Error {
     Io(#[from] std::io::Error),
     #[error("HTTP error: {0}")]
     Http(String),
-    /// Placeholder; a `From<plist::Error>` conversion lands with plist support.
     #[error("plist error: {0}")]
     Plist(String),
 }
@@ -38,6 +37,12 @@ pub enum Error {
 impl From<reqwest::Error> for Error {
     fn from(e: reqwest::Error) -> Self {
         Error::Http(e.to_string())
+    }
+}
+
+impl From<plist::Error> for Error {
+    fn from(e: plist::Error) -> Self {
+        Error::Plist(e.to_string())
     }
 }
 

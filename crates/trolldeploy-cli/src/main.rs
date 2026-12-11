@@ -18,6 +18,8 @@ use cli::{Cli, Command};
 /// else is treated as a generic (partial) failure.
 fn error_exit_code(e: &Error) -> i32 {
     match e {
+        // Reserved for future callers that dispatch Unsupported through this
+        // helper (e.g. Phase 3's config-driven install summary).
         Error::Unsupported { .. } => 3,
         _ => 1,
     }

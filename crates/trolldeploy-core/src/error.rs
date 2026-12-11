@@ -28,12 +28,17 @@ pub enum Error {
     },
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
-    /// Placeholder; a `From<reqwest::Error>` conversion lands in Task 1.4.
     #[error("HTTP error: {0}")]
     Http(String),
     /// Placeholder; a `From<plist::Error>` conversion lands with plist support.
     #[error("plist error: {0}")]
     Plist(String),
+}
+
+impl From<reqwest::Error> for Error {
+    fn from(e: reqwest::Error) -> Self {
+        Error::Http(e.to_string())
+    }
 }
 
 /// Crate-wide result alias.

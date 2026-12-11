@@ -82,15 +82,20 @@ fn map_connection(conn: &Connection) -> Option<ConnectionType> {
     match conn {
         Connection::Usb => Some(ConnectionType::Usb),
         Connection::Network(_) => Some(ConnectionType::Wifi),
-        Connection::Unknown(desc) => {
-            tracing::debug!(connection = %desc, "skipping device with unknown connection type");
-            None
-        }
+        Connection::Unknown(_) => None,
     }
 }
 
 fn to_info(dev: &UsbmuxdDevice) -> Option<DeviceInfo> {
-    map_connection(&dev.connection_type).map(|connection_type| DeviceInfo {
+    let mapped = map_connection(&dev.connection_type);
+    if mapped.is_none() {
+        tracing::warn!(
+            udid = %dev.udid,
+            raw = ?dev.connection_type,
+            "skipping device with unsupported connection type"
+        );
+    }
+    mapped.map(|connection_type| DeviceInfo {
         udid: dev.udid.clone(),
         connection_type,
     })

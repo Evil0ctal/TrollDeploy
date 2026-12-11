@@ -45,7 +45,6 @@ impl DeviceHandle {
     }
 
     /// Underlying `idevice` provider, for use by sibling transport modules.
-    #[allow(dead_code)]
     pub(crate) fn provider(&self) -> &UsbmuxdProvider {
         &self.provider
     }

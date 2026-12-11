@@ -19,5 +19,6 @@ idevice = { version = "0.1", default-features = false, features = [
     "installation_proxy",
     "mobilebackup2",
     "diagnostics_relay",
+    "pair",
 ] }
 tokio = { version = "1", features = ["full"] }

@@ -1,6 +1,9 @@
 # Local-only research notes — not tracked (per project owner)
 /docs/
 
+# SDD scratch — plan ledgers, briefs, review packages
+/.superpowers/
+
 # Rust build artifacts
 /target/
 **/*.rs.bk

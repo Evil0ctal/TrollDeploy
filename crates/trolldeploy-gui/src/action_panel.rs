@@ -33,21 +33,21 @@ pub fn show(ui: &mut egui::Ui, state: &AppState) -> ActionPressed {
     let idle = !matches!(state.run, RunState::Running);
     ui.horizontal(|ui| {
         if ui
-            .add_enabled(idle, egui::Button::new("安装 Install"))
+            .add_enabled(idle, egui::Button::new("Install"))
             .on_hover_text("Install the TrollStore helper on the selected device")
             .clicked()
         {
             pressed.install = true;
         }
         if ui
-            .add_enabled(idle, egui::Button::new("强制重装 Reinstall"))
+            .add_enabled(idle, egui::Button::new("Reinstall"))
             .on_hover_text("Force a reinstall even if the helper is already present")
             .clicked()
         {
             pressed.reinstall = true;
         }
         if ui
-            .add_enabled(idle, egui::Button::new("卸载 Uninstall"))
+            .add_enabled(idle, egui::Button::new("Uninstall"))
             .on_hover_text("Check for the helper and print the manual uninstall steps")
             .clicked()
         {
@@ -59,7 +59,7 @@ pub fn show(ui: &mut egui::Ui, state: &AppState) -> ActionPressed {
     render_status(ui, &state.run);
     ui.separator();
 
-    ui.label(egui::RichText::new("Event log / 事件日志").strong().small());
+    ui.label(egui::RichText::new("Event log").strong().small());
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .stick_to_bottom(true)
@@ -99,15 +99,9 @@ fn render_header(ui: &mut egui::Ui, row: &DeviceRow) {
         if let Some(sup) = row.supported {
             ui.label("·");
             if sup {
-                ui.colored_label(
-                    egui::Color32::from_rgb(0x22, 0x8b, 0x22),
-                    "Supported / 支持",
-                );
+                ui.colored_label(egui::Color32::from_rgb(0x22, 0x8b, 0x22), "Supported");
             } else {
-                ui.colored_label(
-                    egui::Color32::from_rgb(0xb2, 0x22, 0x22),
-                    "Unsupported / 不支持",
-                );
+                ui.colored_label(egui::Color32::from_rgb(0xb2, 0x22, 0x22), "Unsupported");
             }
         }
     });
@@ -116,12 +110,12 @@ fn render_header(ui: &mut egui::Ui, row: &DeviceRow) {
 fn render_status(ui: &mut egui::Ui, run: &RunState) {
     match run {
         RunState::Idle => {
-            ui.label(egui::RichText::new("Idle / 空闲").weak());
+            ui.label(egui::RichText::new("Idle").weak());
         }
         RunState::Running => {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label("Running… / 进行中…");
+                ui.label("Running…");
             });
         }
         RunState::Done { message, elapsed } => {

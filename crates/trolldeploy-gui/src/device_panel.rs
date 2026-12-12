@@ -25,9 +25,9 @@ pub fn show(ui: &mut egui::Ui, devices: &[DeviceRow], current: Option<&str>) -> 
     };
 
     ui.horizontal(|ui| {
-        ui.heading("Devices / 设备");
+        ui.heading("Devices");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button("Refresh / 刷新").clicked() {
+            if ui.button("Refresh").clicked() {
                 action.refresh_now = true;
             }
         });

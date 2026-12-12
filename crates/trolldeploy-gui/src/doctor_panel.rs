@@ -18,7 +18,7 @@ pub struct DoctorPressed {
 pub fn show(ui: &mut egui::Ui, running: bool, records: &[CheckRecord]) -> DoctorPressed {
     let mut pressed = DoctorPressed::default();
 
-    ui.heading("Doctor / 环境自检");
+    ui.heading("Doctor");
     ui.label(
         egui::RichText::new(
             "Checks usbmuxd, platform drivers, GitHub release reachability, \
@@ -31,14 +31,14 @@ pub fn show(ui: &mut egui::Ui, running: bool, records: &[CheckRecord]) -> Doctor
 
     ui.horizontal(|ui| {
         if ui
-            .add_enabled(!running, egui::Button::new("Run Doctor / 运行自检"))
+            .add_enabled(!running, egui::Button::new("Run Doctor"))
             .clicked()
         {
             pressed.run = true;
         }
         if running {
             ui.spinner();
-            ui.label("Running checks… / 检查中…");
+            ui.label("Running checks…");
         }
     });
 

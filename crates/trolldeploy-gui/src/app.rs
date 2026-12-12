@@ -146,9 +146,9 @@ impl App {
     fn render_bottom_bar(&mut self, ui: &mut egui::Ui) {
         let total = self.state.devices.len();
         ui.horizontal(|ui| {
-            ui.label(format!("{total} device(s) attached · 已连接 {total} 台"));
+            ui.label(format!("{total} device(s) attached"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Settings / 设置").clicked() {
+                if ui.button("Settings").clicked() {
                     self.settings_open = true;
                 }
                 ui.label(
@@ -166,7 +166,7 @@ impl App {
         }
         let mut open = self.settings_open;
         let mut save_now = false;
-        egui::Window::new("Settings / 设置")
+        egui::Window::new("Settings")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -209,19 +209,16 @@ impl App {
                         &mut self.settings.concurrency,
                         CONCURRENCY_MIN..=CONCURRENCY_MAX,
                     )
-                    .text("Concurrency / 并发"),
+                    .text("Concurrency"),
                 );
                 ui.checkbox(
                     &mut self.settings.reinstall_default,
-                    "Default to --reinstall / 默认强制重装",
+                    "Default to --reinstall",
                 );
-                ui.checkbox(
-                    &mut self.settings.reboot,
-                    "Reboot after restore / 完成后重启设备",
-                );
+                ui.checkbox(&mut self.settings.reboot, "Reboot after restore");
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Save / 保存").clicked() {
+                    if ui.button("Save").clicked() {
                         save_now = true;
                     }
                 });
@@ -261,8 +258,8 @@ impl eframe::App for App {
 
         egui::TopBottomPanel::top("central-tabs").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.central_tab, CentralTab::Actions, "Actions / 操作");
-                ui.selectable_value(&mut self.central_tab, CentralTab::Doctor, "Doctor / 自检");
+                ui.selectable_value(&mut self.central_tab, CentralTab::Actions, "Actions");
+                ui.selectable_value(&mut self.central_tab, CentralTab::Doctor, "Doctor");
             });
         });
 

@@ -117,17 +117,24 @@ jobs:
               name="trolldeploy-gui-${VERSION}-${OS}-${ARCH}"
             fi
             mkdir "$name"
-            cp "target/${TARGET}/release/${bin}${exe}" "$name/"
-            if [[ "$ARCHIVE" == "tar.gz" ]]; then
-              strip "$name/${bin}" || true
+            suffix=""
+            if [[ "$bin" == "trolldeploy-gui" && "$OS" == "macos" ]]; then
+              # Finder needs a .app bundle; a bare Mach-O opens Terminal.
+              scripts/package-macos-app.sh "target/${TARGET}/release/${bin}" "$name" "$VERSION"
+              suffix=".app"
+            else
+              cp "target/${TARGET}/release/${bin}${exe}" "$name/"
+              if [[ "$ARCHIVE" == "tar.gz" ]]; then
+                strip "$name/${bin}" || true
+              fi
             fi
             cp LICENSE NOTICE README.md "$name/"
             if [[ "$ARCHIVE" == "zip" ]]; then
               7z a "out/$name.zip" "$name"
               (cd out && sha256sum "$name.zip" > "$name.zip.sha256")
             else
-              tar -czf "out/$name.tar.gz" "$name"
-              (cd out && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256")
+              tar -czf "out/$name${suffix}.tar.gz" "$name"
+              (cd out && shasum -a 256 "$name${suffix}.tar.gz" > "$name${suffix}.tar.gz.sha256")
             fi
           done
       - uses: actions/upload-artifact@v4

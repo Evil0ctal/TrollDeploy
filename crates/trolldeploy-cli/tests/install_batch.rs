@@ -136,3 +136,17 @@ fn install_all_skips_wifi_devices_with_warning() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn install_blocked_app_exits_two() {
+    // Spec 7.9: a blocklisted `--app` is a config error (exit 2), caught
+    // before any device work.
+    Command::cargo_bin("trolldeploy")
+        .unwrap()
+        .env("USBMUXD_SOCKET_ADDRESS", "/nonexistent/usbmuxd.sock")
+        .args(["install", "--udid", "X", "--app", "Settings"])
+        .assert()
+        .failure()
+        .code(2)
+        .stderr(contains("is in the blocklist"));
+}

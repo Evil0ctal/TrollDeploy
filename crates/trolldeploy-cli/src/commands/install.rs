@@ -27,7 +27,7 @@ use trolldeploy_core::config::fleet::{self, FleetConfig};
 use trolldeploy_core::error::{Error, Result};
 use trolldeploy_core::helper::probe;
 use trolldeploy_core::telemetry::events::{classify_error, Emitter, Event, SummaryCounts};
-use trolldeploy_core::transport::installation_proxy::{self, AppSource};
+use trolldeploy_core::transport::installation_proxy::{self, is_blocked, AppSource};
 use trolldeploy_core::transport::lockdown::PairState;
 use trolldeploy_core::transport::usbmux::{ConnectionType, DeviceHandle};
 use trolldeploy_core::transport::{backup2, diagnostics, lockdown, usbmux};
@@ -103,6 +103,14 @@ pub async fn run(args: &InstallArgs, json: bool) -> i32 {
         }
     }
 
+    // Blocklisted `--app` is a config error (exit 2), not a per-device failure.
+    if let Some(name) = args.app.as_deref() {
+        if is_blocked(name) {
+            eprintln!("error: {name} is in the blocklist; refusing to use as install vector");
+            return EXIT_CONFIG_FATAL;
+        }
+    }
+
     let (plan, concurrency) = match resolve_sources(args).await {
         Ok(v) => v,
         Err(e) => {
@@ -112,6 +120,11 @@ pub async fn run(args: &InstallArgs, json: bool) -> i32 {
     };
     if plan.is_empty() {
         eprintln!("error: no devices selected for install");
+        return EXIT_CONFIG_FATAL;
+    }
+    // Config-supplied apps (device.app / defaults.app) get the same check.
+    if let Some((udid, name)) = blocked_in_plan(&plan) {
+        eprintln!("error: {udid}: {name} is in the blocklist; refusing to use as install vector");
         return EXIT_CONFIG_FATAL;
     }
 
@@ -125,6 +138,14 @@ pub async fn run(args: &InstallArgs, json: bool) -> i32 {
         json,
     };
     run_batch(plan, concurrency, ctx).await
+}
+
+/// First `(udid, app)` in the plan whose explicit app is blocklisted.
+fn blocked_in_plan(plan: &[PerDevice]) -> Option<(&str, &str)> {
+    plan.iter().find_map(|d| match &d.app {
+        AppSource::Explicit(name) if is_blocked(name) => Some((d.udid.as_str(), name.as_str())),
+        _ => None,
+    })
 }
 
 /// Validate that `n` is inside `1..=8`; otherwise print and return exit 2.
@@ -290,6 +311,11 @@ async fn run_batch(plan: Vec<PerDevice>, concurrency: u8, ctx: Ctx) -> i32 {
     let mut queue: VecDeque<PerDevice> = plan.into();
     let mut set: JoinSet<(String, Result<DeviceOutcome>)> = JoinSet::new();
 
+    // Pin once: a fresh `ctrl_c()` per iteration could miss a SIGINT that
+    // lands between dropping the old future and polling the new one.
+    let ctrl_c = tokio::signal::ctrl_c();
+    tokio::pin!(ctrl_c);
+
     let mut shutdown = false;
     let mut installed: usize = 0;
     let mut skipped: usize = 0;
@@ -343,7 +369,7 @@ async fn run_batch(plan: Vec<PerDevice>, concurrency: u8, ctx: Ctx) -> i32 {
                     }
                 }
             }
-            _ = tokio::signal::ctrl_c(), if !shutdown => {
+            _ = &mut ctrl_c, if !shutdown => {
                 shutdown = true;
                 let remaining = queue.len();
                 queue.clear();

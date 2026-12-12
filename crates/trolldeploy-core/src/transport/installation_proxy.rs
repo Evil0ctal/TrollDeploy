@@ -192,7 +192,10 @@ pub fn is_removable(p: &Path) -> bool {
             .is_some_and(|stem| !stem.is_empty())
 }
 
-fn is_blocked(name: &str) -> bool {
+/// True when `name` (case-insensitive, `.app` suffix ignored) is a blocklisted
+/// system bundle that must never be used as an install vector.
+#[must_use]
+pub fn is_blocked(name: &str) -> bool {
     let n = normalize(name);
     BLOCKED_BUNDLES.iter().any(|b| normalize(b) == n)
 }

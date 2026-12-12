@@ -172,6 +172,8 @@ where
                     }
                     if dev.connection_type == ConnectionType::Wifi {
                         tracing::warn!(udid = %dev.udid, "ignoring Wi-Fi device; connect over USB");
+                        // Remember it so we warn once per attach, not every poll.
+                        known.insert(dev.udid.clone());
                         continue;
                     }
                     known.insert(dev.udid.clone());

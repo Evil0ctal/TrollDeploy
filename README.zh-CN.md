@@ -4,7 +4,7 @@
 
 TrollRestore 的 Rust 原生后继项目，持续维护，支持批量安装。
 
-> **状态：** 开发中。尚未发布正式版本，桌面 GUI 也尚未提供。
+> **状态：** 开发中。尚未打任何版本标签。发布版本将仅包含 CLI，桌面 GUI 不随发布提供。
 
 ## TrollDeploy 是什么
 
@@ -28,13 +28,15 @@ TrollDeploy 通过 USB 在受支持的 iOS/iPadOS 设备上安装 TrollStore hel
 
 ## 安装
 
-目前尚未发布正式版本。发布后，二进制文件和 SHA-256 校验值将提供在项目的 GitHub Releases 页面。在此之前请从源码构建（Rust 1.85，由 `rust-toolchain.toml` 固定）：
+目前尚未打任何版本标签，因此没有预编译二进制文件。请从源码构建（Rust 1.85，由 `rust-toolchain.toml` 固定）：
 
 ```sh
-cargo build --release
+cargo build --release -p trolldeploy-cli
 ```
 
 可执行文件位于 `target/release/trolldeploy`。
+
+发布流程已经就绪（`.github/workflows/release.yml`），将在第一个 `v*` 标签推送时运行。v0.1.0 发布后，适用于 `x86_64-pc-windows-msvc`、`x86_64-apple-darwin`、`aarch64-apple-darwin` 和 `x86_64-unknown-linux-gnu` 的预编译二进制文件及 SHA-256 校验值将附加到 GitHub Release。这些构建未经签名，首次运行时 macOS Gatekeeper 和 Windows SmartScreen 可能会给出警告。
 
 ## 使用方法
 
@@ -112,7 +114,7 @@ reboot = false
 
 ## 状态与贡献
 
-阶段 0-2 已实现：单设备与批量安装、`watch`、`doctor`、预检探测、回退链、黑名单、设备清单配置和 NDJSON 输出。尚未完成：GUI 和发布流程。通过 Wi-Fi 连接的设备目前会被跳过，这是有意为之。
+阶段 0-2 已实现：单设备与批量安装、`watch`、`doctor`、预检探测、回退链、黑名单、设备清单配置和 NDJSON 输出。尚未完成：GUI 和首个正式版本标签（发布流程本身已就绪）。通过 Wi-Fi 连接的设备目前会被跳过，这是有意为之。
 
 欢迎提交 Issue 和 Pull Request。提交前请运行：
 

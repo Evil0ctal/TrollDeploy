@@ -4,7 +4,7 @@
 
 A maintained, Rust-native successor to TrollRestore, with batch installation.
 
-> **Status:** in development. Tagged releases ship the CLI only; the desktop GUI is not shipped.
+> **Status:** in development. No release has been tagged yet. Releases will ship the CLI only; the desktop GUI is not shipped.
 
 ## What is TrollDeploy
 
@@ -28,24 +28,15 @@ Host requirements: Windows needs Apple Mobile Device Service (from iTunes or the
 
 ## Install
 
-Prebuilt binaries and SHA-256 sums are attached to each tagged release on the project's GitHub releases page. Archives are named `trolldeploy-vX.Y.Z-<target>.tar.gz` (`.zip` on Windows), for example `trolldeploy-v0.1.0-aarch64-apple-darwin.tar.gz`. Targets: `x86_64-pc-windows-msvc`, `x86_64-apple-darwin`, `aarch64-apple-darwin`, `x86_64-unknown-linux-gnu`.
-
-Releases are unsigned in v1. On macOS, a browser download is quarantined by Gatekeeper; clear it after extracting:
+No release has been tagged yet, so there are no prebuilt binaries. Build from source (Rust 1.85, pinned by `rust-toolchain.toml`):
 
 ```sh
-tar -xzf trolldeploy-v0.1.0-aarch64-apple-darwin.tar.gz
-xattr -dr com.apple.quarantine trolldeploy-v0.1.0-aarch64-apple-darwin/trolldeploy
-```
-
-On Windows, SmartScreen may warn about the unsigned `trolldeploy.exe`; choose "More info" then "Run anyway".
-
-To build from source instead (Rust 1.85, pinned by `rust-toolchain.toml`):
-
-```sh
-cargo build --release
+cargo build --release -p trolldeploy-cli
 ```
 
 The binary is `target/release/trolldeploy`.
+
+The release workflow already exists (`.github/workflows/release.yml`) and will run on the first `v*` tag. Once v0.1.0 is cut, prebuilt binaries and SHA-256 sums for `x86_64-pc-windows-msvc`, `x86_64-apple-darwin`, `aarch64-apple-darwin` and `x86_64-unknown-linux-gnu` will be attached to the GitHub Release. Those builds will be unsigned, so macOS Gatekeeper and Windows SmartScreen may warn on first run.
 
 ## Usage
 
@@ -123,7 +114,7 @@ reboot = false
 
 ## Status / contributing
 
-Phases 0-2 are implemented: single and batch install, `watch`, `doctor`, the probe, the fallback chain, the blocklist, fleet config and NDJSON output. Not done yet: the GUI and the release workflow. Wi-Fi-attached devices are skipped; this is deliberate for now.
+Phases 0-2 are implemented: single and batch install, `watch`, `doctor`, the probe, the fallback chain, the blocklist, fleet config and NDJSON output. Not done yet: the GUI and the first tagged release (the release workflow itself is in place). Wi-Fi-attached devices are skipped; this is deliberate for now.
 
 Issues and pull requests are welcome. Before submitting, run:
 

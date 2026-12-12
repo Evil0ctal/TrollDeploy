@@ -2,7 +2,9 @@ name: release
 
 on:
   push:
+    branches: [Release]
     tags: ['v*']
+  workflow_dispatch:
 
 # Least privilege by default; only the publish job escalates to write.
 permissions:
@@ -42,42 +44,69 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2
         with:
           key: ${{ matrix.target }}
-      - name: Build
+      - name: Verify tag matches Cargo.toml version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF#refs/tags/v}"
+          PKG=$(grep '^version = ' Cargo.toml | head -1 | awk -F\" '{print $2}')
+          test "$TAG" = "$PKG" || { echo "::error::tag $TAG != Cargo.toml version $PKG"; exit 1; }
+      - name: Determine version
+        id: version
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            NAME="$GITHUB_REF_NAME"
+          else
+            PKG=$(grep '^version = ' Cargo.toml | head -1 | awk -F\" '{print $2}')
+            NAME="${PKG}+${GITHUB_SHA::7}"
+          fi
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+      # TODO: add GUI system deps here when trolldeploy-gui gains eframe/winit
+      - name: Build CLI
         run: cargo build --release --locked -p trolldeploy-cli --target ${{ matrix.target }}
-      - name: Package (unix)
-        if: matrix.archive == 'tar.gz'
+      - name: Build GUI
+        run: cargo build --release --locked -p trolldeploy-gui --target ${{ matrix.target }}
+      - name: Package
         shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.name }}
+          TARGET: ${{ matrix.target }}
+          ARCHIVE: ${{ matrix.archive }}
         run: |
-          name="trolldeploy-${GITHUB_REF_NAME}-${{ matrix.target }}"
-          mkdir "$name"
-          cp "target/${{ matrix.target }}/release/trolldeploy" "$name/"
-          strip "$name/trolldeploy" || true
-          cp LICENSE NOTICE README.md "$name/"
-          tar -czf "$name.tar.gz" "$name"
-          shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
-          echo "ASSET=$name.tar.gz" >> "$GITHUB_ENV"
-      - name: Package (windows)
-        if: matrix.archive == 'zip'
-        shell: bash
-        run: |
-          name="trolldeploy-${GITHUB_REF_NAME}-${{ matrix.target }}"
-          mkdir "$name"
-          cp "target/${{ matrix.target }}/release/trolldeploy.exe" "$name/"
-          cp LICENSE NOTICE README.md "$name/"
-          7z a "$name.zip" "$name"
-          sha256sum "$name.zip" > "$name.zip.sha256"
-          echo "ASSET=$name.zip" >> "$GITHUB_ENV"
+          mkdir -p out
+          exe=""
+          [[ "$ARCHIVE" == "zip" ]] && exe=".exe"
+          for bin in trolldeploy trolldeploy-gui; do
+            if [[ "$bin" == "trolldeploy" ]]; then
+              name="trolldeploy-${VERSION}-${TARGET}"
+            else
+              name="trolldeploy-gui-${VERSION}-${TARGET}"
+            fi
+            mkdir "$name"
+            cp "target/${TARGET}/release/${bin}${exe}" "$name/"
+            if [[ "$ARCHIVE" == "tar.gz" ]]; then
+              strip "$name/${bin}" || true
+            fi
+            cp LICENSE NOTICE README.md "$name/"
+            if [[ "$ARCHIVE" == "zip" ]]; then
+              7z a "out/$name.zip" "$name"
+              (cd out && sha256sum "$name.zip" > "$name.zip.sha256")
+            else
+              tar -czf "out/$name.tar.gz" "$name"
+              (cd out && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256")
+            fi
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.target }}
-          path: |
-            ${{ env.ASSET }}
-            ${{ env.ASSET }}.sha256
+          path: out/*
           if-no-files-found: error
 
   release:
     name: publish release
-    needs: build
+    needs: [build]
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     # contents: write is required to create the GitHub release and upload assets.
     permissions:

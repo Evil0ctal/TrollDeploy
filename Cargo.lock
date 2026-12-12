@@ -3748,18 +3748,13 @@ dependencies = [
  "assert_cmd",
  "clap",
  "clap_complete",
- "fs2",
- "hex",
  "libc",
  "predicates",
- "reqwest",
  "serde",
  "serde_json",
- "sha2",
  "tokio",
  "tracing",
  "trolldeploy-core",
- "winreg",
 ]
 
 [[package]]
@@ -3771,6 +3766,7 @@ dependencies = [
  "bitflags 2.13.2",
  "chrono",
  "dirs",
+ "fs2",
  "hex",
  "idevice",
  "plist",
@@ -3786,6 +3782,7 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
+ "winreg",
 ]
 
 [[package]]

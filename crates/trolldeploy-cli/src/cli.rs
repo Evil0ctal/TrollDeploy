@@ -28,7 +28,7 @@ pub enum Command {
     Install(InstallArgs),
     /// Watch for device connections (not yet implemented).
     Watch,
-    /// Diagnose the local environment (not yet implemented).
+    /// Diagnose the local environment and attached devices.
     Doctor,
 }
 

@@ -46,10 +46,7 @@ async fn main() {
             eprintln!("error: `watch` is not yet implemented");
             2
         }
-        Command::Doctor => {
-            eprintln!("error: `doctor` is not yet implemented");
-            2
-        }
+        Command::Doctor => commands::doctor::run(cli.json).await,
     };
 
     std::process::exit(exit_code);

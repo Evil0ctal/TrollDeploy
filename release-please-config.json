@@ -19,17 +19,17 @@
         {
           "type": "toml",
           "path": "Cargo.lock",
-          "jsonpath": "$.package[?(@.name=='trolldeploy-core')].version"
+          "jsonpath": "$.package[?(@.name.value=='trolldeploy-core')].version"
         },
         {
           "type": "toml",
           "path": "Cargo.lock",
-          "jsonpath": "$.package[?(@.name=='trolldeploy-cli')].version"
+          "jsonpath": "$.package[?(@.name.value=='trolldeploy-cli')].version"
         },
         {
           "type": "toml",
           "path": "Cargo.lock",
-          "jsonpath": "$.package[?(@.name=='trolldeploy-gui')].version"
+          "jsonpath": "$.package[?(@.name.value=='trolldeploy-gui')].version"
         }
       ]
     }

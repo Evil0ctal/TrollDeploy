@@ -30,6 +30,9 @@ use trolldeploy_core::transport::installation_proxy::{is_blocked, AppSource};
 use trolldeploy_core::transport::usbmux::{self, ConnectionType};
 use trolldeploy_core::watch::InstallOutcome;
 
+use indicatif::ProgressBar;
+
+use super::install_progress::Progress;
 use crate::cli::InstallArgs;
 
 /// Exit code: config / fatal error (per Design §5.4).
@@ -85,6 +88,10 @@ struct PerDevice {
 struct Ctx {
     emitter: Arc<Emitter>,
     json: bool,
+    /// Shared spinner set (disabled outside batch TTY runs).
+    progress: Progress,
+    /// This device's spinner, when spinners are active.
+    bar: Option<ProgressBar>,
 }
 
 /// Run `trolldeploy install`. Returns the process exit code.
@@ -133,6 +140,8 @@ pub async fn run(args: &InstallArgs, json: bool) -> i32 {
     let ctx = Ctx {
         emitter: Arc::new(emitter),
         json,
+        progress: Progress::detect(json, plan.len() > 1),
+        bar: None,
     };
     run_batch(plan, concurrency, ctx).await
 }
@@ -342,13 +351,13 @@ async fn run_batch(plan: Vec<PerDevice>, concurrency: u8, ctx: Ctx) -> i32 {
                     Ok((udid, Ok(DeviceOutcome::Installed))) => {
                         installed += 1;
                         if !ctx.json {
-                            println!("OK {udid}");
+                            ctx.progress.println_stdout(&format!("OK {udid}"));
                         }
                     }
                     Ok((udid, Ok(DeviceOutcome::Skipped))) => {
                         skipped += 1;
                         if !ctx.json {
-                            println!("SKIP {udid}");
+                            ctx.progress.println_stdout(&format!("SKIP {udid}"));
                         }
                     }
                     Ok((_udid, Ok(DeviceOutcome::Unsupported))) => {
@@ -357,12 +366,15 @@ async fn run_batch(plan: Vec<PerDevice>, concurrency: u8, ctx: Ctx) -> i32 {
                     Ok((udid, Err(e))) => {
                         failed += 1;
                         if !ctx.json {
-                            eprintln!("error: {udid}: {}", e.with_hint());
+                            ctx.progress
+                                .eprintln(&format!("error: {udid}: {}", e.with_hint()));
                         }
                     }
                     Err(e) => {
                         failed += 1;
-                        eprintln!("error: install task panicked or was cancelled: {e}");
+                        ctx.progress.eprintln(&format!(
+                            "error: install task panicked or was cancelled: {e}"
+                        ));
                     }
                 }
             }
@@ -371,15 +383,16 @@ async fn run_batch(plan: Vec<PerDevice>, concurrency: u8, ctx: Ctx) -> i32 {
                 let remaining = queue.len();
                 queue.clear();
                 if !ctx.json {
-                    eprintln!(
+                    ctx.progress.eprintln(&format!(
                         "received SIGINT; stopped spawning ({remaining} queued dropped), \
                          waiting for in-flight installs to finish"
-                    );
+                    ));
                 }
             }
         }
     }
 
+    ctx.progress.clear();
     ctx.emitter.summary(SummaryCounts {
         total: saturating_u32(total),
         installed: saturating_u32(installed),
@@ -412,11 +425,16 @@ fn spawn_one(
     batch_mode: bool,
     ctx: &Ctx,
 ) {
-    let ctx = ctx.clone();
+    let mut ctx = ctx.clone();
+    ctx.bar = ctx.progress.add_device(&short_udid(&pd.udid));
     set.spawn(async move {
         let udid = pd.udid.clone();
         let started = Instant::now();
         let outcome = install_one(pd, batch_mode, &ctx).await;
+        // Finish the spinner exactly once; the main loop prints the final line.
+        if let Some(bar) = ctx.bar.take() {
+            bar.finish_and_clear();
+        }
         match &outcome {
             Ok(DeviceOutcome::Installed) => {
                 let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -462,6 +480,8 @@ pub(crate) async fn install_for_watch(
     let ctx = Ctx {
         emitter,
         json: opts.json,
+        progress: Progress::disabled(),
+        bar: None,
     };
     let pd = PerDevice {
         udid,
@@ -544,6 +564,8 @@ async fn install_one(pd: PerDevice, batch_mode: bool, ctx: &Ctx) -> Result<Devic
                 let backoff = RETRY_BACKOFF_MS[idx.min(RETRY_BACKOFF_MS.len() - 1)];
                 if ctx.json {
                     // NDJSON mode: the terminal `failed` event carries the outcome.
+                } else if let Some(bar) = &ctx.bar {
+                    bar.set_message(format!("retry in {backoff}ms: {msg}"));
                 } else if batch_mode {
                     eprintln!(
                         "[{}] retry: transport error ({msg}); retrying in {backoff}ms",
@@ -604,23 +626,37 @@ struct InstallSink<'a> {
 }
 
 impl InstallSink<'_> {
+    /// Update this device's spinner stage (no-op without spinners).
+    fn stage(&self, msg: &str) {
+        if let Some(bar) = &self.ctx.bar {
+            bar.set_message(msg.to_owned());
+        }
+    }
+
     fn handle(&self, ev: InstallEvent) {
         let em = self.ctx.emitter.as_ref();
         match ev {
-            InstallEvent::PairCheck { paired } => em.emit(
-                self.udid,
-                Event::PairCheck {
-                    status: if paired { "paired" } else { "unpaired" },
-                },
-            ),
-            InstallEvent::AppResolved { bundle_name, via } => em.emit(
-                self.udid,
-                Event::AppResolved {
-                    app: &bundle_name,
-                    via,
-                },
-            ),
+            InstallEvent::PairCheck { paired } => {
+                self.stage("checking pairing");
+                em.emit(
+                    self.udid,
+                    Event::PairCheck {
+                        status: if paired { "paired" } else { "unpaired" },
+                    },
+                );
+            }
+            InstallEvent::AppResolved { bundle_name, via } => {
+                self.stage(&format!("resolved {bundle_name}"));
+                em.emit(
+                    self.udid,
+                    Event::AppResolved {
+                        app: &bundle_name,
+                        via,
+                    },
+                );
+            }
             InstallEvent::ProbeResult { already_installed } => {
+                self.stage("probing helper");
                 em.emit(self.udid, Event::ProbeResult { already_installed });
                 if already_installed {
                     // Only reached when --reinstall is set; the skipped
@@ -662,13 +698,20 @@ impl InstallSink<'_> {
                         classified: "unsupported",
                     },
                 );
-                log_plain(self.ctx, self.batch_mode, self.udid, &message);
+                log_persistent(self.ctx, self.batch_mode, self.udid, &message);
             }
-            InstallEvent::RestoreStart => em.emit(self.udid, Event::RestoreStart),
-            InstallEvent::RestoreComplete => em.emit(self.udid, Event::RestoreComplete),
+            InstallEvent::RestoreStart => {
+                self.stage("restoring backup");
+                em.emit(self.udid, Event::RestoreStart);
+            }
+            InstallEvent::RestoreComplete => {
+                self.stage("restored");
+                em.emit(self.udid, Event::RestoreComplete);
+            }
             InstallEvent::Rebooting => {
                 // No NDJSON event for the reboot hop today; keep the CLI
                 // output surface stable.
+                self.stage("rebooting device");
             }
         }
     }
@@ -676,14 +719,34 @@ impl InstallSink<'_> {
 
 /// Emit a plain stderr line (suppressed in JSON mode), prefixed with the
 /// short UDID when the batch holds more than one device.
+///
+/// With an active spinner the text becomes the spinner message instead.
 fn log_plain(ctx: &Ctx, batch_mode: bool, udid: &str, msg: &str) {
     if ctx.json {
+        return;
+    }
+    if let Some(bar) = &ctx.bar {
+        bar.set_message(msg.to_owned());
         return;
     }
     if batch_mode {
         eprintln!("[{}] {msg}", short_udid(udid));
     } else {
         eprintln!("{msg}");
+    }
+}
+
+/// Like [`log_plain`], but the line must outlive the spinner: it is printed
+/// above the spinner rows when they are active.
+fn log_persistent(ctx: &Ctx, batch_mode: bool, udid: &str, msg: &str) {
+    if ctx.json {
+        return;
+    }
+    if ctx.progress.is_enabled() {
+        ctx.progress
+            .eprintln(&format!("[{}] {msg}", short_udid(udid)));
+    } else {
+        log_plain(ctx, batch_mode, udid, msg);
     }
 }
 

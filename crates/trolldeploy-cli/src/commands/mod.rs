@@ -4,6 +4,7 @@
 pub mod completions;
 pub mod doctor;
 pub mod install;
+mod install_progress;
 pub mod list;
 pub mod uninstall;
 pub mod watch;

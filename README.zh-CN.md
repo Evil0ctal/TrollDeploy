@@ -124,6 +124,16 @@ app = "Stocks"      # 针对单台设备的覆盖
 reboot = false
 ```
 
+## 图形界面
+
+TrollDeploy 同时提供桌面图形界面（`trolldeploy-gui`）：左侧展示已连接的 USB 设备，右侧查看详情并对所选设备运行 **Install / 安装**、**Reinstall / 强制重装** 或 **Uninstall / 卸载**，带实时事件日志和状态行。设备列表每 2 秒自动刷新；首选项（安装载体应用、并发、默认强制重装、完成后重启）保存在设置弹窗中，并持久化到 `<config-dir>/trolldeploy/gui.toml`。
+
+```sh
+cargo run -p trolldeploy-gui
+```
+
+macOS 下通过 Finder 双击启动需要 `.app` 包（直接双击 Mach-O 会打开终端）。Linux 构建时需要 GTK/X11/xkbcommon 等开发包，具体清单见 `.github/workflows/release.yml`。
+
 ## JSON 事件流
 
 使用 `--json` 时，日志和每台设备的事件以 NDJSON 输出：每行一个 JSON 对象，且首字段始终为 `"schema_version":1`。UDID 会缩短为 7 位，最后的 `summary` 事件给出整批统计。

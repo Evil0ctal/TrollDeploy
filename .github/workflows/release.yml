@@ -74,7 +74,21 @@ jobs:
           echo "name=$NAME" >> "$GITHUB_OUTPUT"
           echo "tag_name=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
           echo "prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
-      # TODO: add GUI system deps here when trolldeploy-gui gains eframe/winit
+      # System deps for trolldeploy-gui (eframe/winit). Only Linux needs
+      # these at build time; wayland/x11 are dlopen'd at runtime so no -dev
+      # package pins them here. Also no libssl-dev — the GUI does not pull
+      # openssl, native-tls or aws-lc.
+      - name: Install GUI system deps (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libxkbcommon-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libgtk-3-dev
       - name: Build CLI
         run: cargo build --locked --release -p trolldeploy-cli --target ${{ matrix.target }}
       - name: Build GUI

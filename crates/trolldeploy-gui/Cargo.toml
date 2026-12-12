@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "TrollDeploy gui"
+description = "TrollDeploy desktop GUI"
 
 [[bin]]
 name = "trolldeploy-gui"
@@ -14,3 +14,20 @@ path = "src/main.rs"
 
 [dependencies]
 trolldeploy-core = { path = "../trolldeploy-core" }
+# Pinned to the last 0.33 line that still fits MSRV 1.88; 0.34+ require
+# rustc 1.92+ and 0.36+ require 1.95. default-features=false drops wgpu and
+# accesskit; glow is the minimal renderer, wayland+x11 are required on
+# Linux, default_fonts is required to render anything at all.
+eframe = { version = "=0.33.3", default-features = false, features = [
+    "default_fonts",
+    "glow",
+    "wayland",
+    "x11",
+] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "time"] }
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+dirs = "5"
+toml = "0.8"
+serde = { version = "1", features = ["derive"] }

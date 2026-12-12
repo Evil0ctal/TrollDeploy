@@ -1,0 +1,240 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Evil0ctal
+
+//! Top-level eframe `App`: owns the Tokio runtime handle, the UI state and
+//! the event-bus receiver. Keeps panel rendering in sibling modules so
+//! this file stays close to the plumbing.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use eframe::egui;
+use tokio::sync::mpsc::UnboundedReceiver;
+
+use crate::action_panel::{self, ActionPressed};
+use crate::device_panel;
+use crate::fonts;
+use crate::settings::{self, GuiSettings, CONCURRENCY_MAX, CONCURRENCY_MIN};
+use crate::state::{AppState, RunState, UiEvent};
+use crate::workers::{self, JobGate, Notifier};
+
+const POLL_INTERVAL_MS: u64 = 2000;
+/// Repaint cadence while a job is running; the push model already wakes
+/// us on each log line, this is purely a safety net.
+const RUNNING_REPAINT_MS: u64 = 250;
+/// Width of the device list side panel.
+const SIDE_PANEL_WIDTH: f32 = 320.0;
+
+/// Top-level app state.
+pub struct App {
+    rt_handle: tokio::runtime::Handle,
+    rx: UnboundedReceiver<UiEvent>,
+    notifier: Notifier,
+    gate: Arc<JobGate>,
+    state: AppState,
+    settings: GuiSettings,
+    settings_open: bool,
+    /// UDIDs whose lockdownd detail we have already requested in this
+    /// session; keeps us from spamming lockdownd every 2-second poll.
+    probed_udids: std::collections::HashSet<String>,
+}
+
+impl App {
+    /// Construct from an eframe creation context. Loads fonts and settings,
+    /// spawns the device-list poller.
+    pub fn new(cc: &eframe::CreationContext<'_>, rt_handle: tokio::runtime::Handle) -> Self {
+        fonts::install_cjk_fallback(&cc.egui_ctx);
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<UiEvent>();
+        let notifier = Notifier::new(tx, cc.egui_ctx.clone());
+        workers::spawn_device_poller(
+            rt_handle.clone(),
+            notifier.clone(),
+            Duration::from_millis(POLL_INTERVAL_MS),
+        );
+        Self {
+            rt_handle,
+            rx,
+            notifier,
+            gate: JobGate::new(),
+            state: AppState::default(),
+            settings: settings::load(),
+            settings_open: false,
+            probed_udids: std::collections::HashSet::new(),
+        }
+    }
+
+    fn drain_events(&mut self) {
+        while let Ok(ev) = self.rx.try_recv() {
+            self.state.apply(ev);
+        }
+        // Kick off a lockdownd probe for any device we have not inspected yet.
+        let new_udids: Vec<String> = self
+            .state
+            .devices
+            .iter()
+            .filter(|d| !self.probed_udids.contains(&d.udid))
+            .map(|d| d.udid.clone())
+            .collect();
+        for udid in new_udids {
+            self.probed_udids.insert(udid.clone());
+            workers::spawn_detail_probe(&self.rt_handle, self.notifier.clone(), udid);
+        }
+    }
+
+    fn start_install(&mut self, udid: String, force_reinstall: bool) {
+        if matches!(self.state.run, RunState::Running) {
+            return;
+        }
+        self.state.log.clear();
+        self.state.run = RunState::Running;
+        self.state.running_for = Some(udid.clone());
+        let app = Some(self.settings.app.clone()).filter(|s| !s.trim().is_empty());
+        let reinstall = force_reinstall || self.settings.reinstall_default;
+        let reboot = self.settings.reboot;
+        workers::spawn_install(
+            &self.rt_handle,
+            self.notifier.clone(),
+            Arc::clone(&self.gate),
+            udid,
+            app,
+            reinstall,
+            reboot,
+        );
+    }
+
+    fn start_uninstall(&mut self, udid: String) {
+        if matches!(self.state.run, RunState::Running) {
+            return;
+        }
+        self.state.log.clear();
+        self.state.run = RunState::Running;
+        self.state.running_for = Some(udid.clone());
+        workers::spawn_uninstall_check(
+            &self.rt_handle,
+            self.notifier.clone(),
+            Arc::clone(&self.gate),
+            udid,
+        );
+    }
+
+    fn handle_action(&mut self, pressed: ActionPressed) {
+        let Some(udid) = self.state.selected.clone() else {
+            return;
+        };
+        if pressed.install {
+            self.start_install(udid.clone(), false);
+        } else if pressed.reinstall {
+            self.start_install(udid.clone(), true);
+        } else if pressed.uninstall {
+            self.start_uninstall(udid);
+        }
+    }
+
+    fn render_bottom_bar(&mut self, ui: &mut egui::Ui) {
+        let total = self.state.devices.len();
+        ui.horizontal(|ui| {
+            ui.label(format!("{total} device(s) attached · 已连接 {total} 台"));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Settings / 设置").clicked() {
+                    self.settings_open = true;
+                }
+                ui.label(
+                    egui::RichText::new(format!("v{}", trolldeploy_core::VERSION))
+                        .weak()
+                        .small(),
+                );
+            });
+        });
+    }
+
+    fn render_settings_modal(&mut self, ctx: &egui::Context) {
+        if !self.settings_open {
+            return;
+        }
+        let mut open = self.settings_open;
+        let mut save_now = false;
+        egui::Window::new("Settings / 设置")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Install vector app:");
+                    ui.text_edit_singleline(&mut self.settings.app);
+                });
+                ui.label(
+                    egui::RichText::new(
+                        "Leave empty to use the built-in fallback chain (Tips, GarageBand, …).",
+                    )
+                    .weak()
+                    .small(),
+                );
+                ui.add_space(4.0);
+                ui.add(
+                    egui::Slider::new(
+                        &mut self.settings.concurrency,
+                        CONCURRENCY_MIN..=CONCURRENCY_MAX,
+                    )
+                    .text("Concurrency / 并发"),
+                );
+                ui.checkbox(
+                    &mut self.settings.reinstall_default,
+                    "Default to --reinstall / 默认强制重装",
+                );
+                ui.checkbox(
+                    &mut self.settings.reboot,
+                    "Reboot after restore / 完成后重启设备",
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Save / 保存").clicked() {
+                        save_now = true;
+                    }
+                });
+            });
+        if save_now {
+            self.settings = std::mem::take(&mut self.settings).normalized();
+            settings::save(&self.settings);
+            open = false;
+        }
+        self.settings_open = open;
+    }
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.drain_events();
+
+        egui::SidePanel::left("device-list")
+            .resizable(false)
+            .exact_width(SIDE_PANEL_WIDTH)
+            .show(ctx, |ui| {
+                let action =
+                    device_panel::show(ui, &self.state.devices, self.state.selected.as_deref());
+                if let Some(udid) = action.selected {
+                    self.state.selected = Some(udid);
+                    self.state.log.clear();
+                    self.state.run = RunState::Idle;
+                }
+                if action.refresh_now {
+                    workers::trigger_refresh(&self.rt_handle, self.notifier.clone());
+                }
+            });
+
+        egui::TopBottomPanel::bottom("bottom-bar").show(ctx, |ui| {
+            self.render_bottom_bar(ui);
+        });
+
+        egui::CentralPanel::default().show(ctx, |ui| {
+            let pressed = action_panel::show(ui, &self.state);
+            self.handle_action(pressed);
+        });
+
+        self.render_settings_modal(ctx);
+
+        if matches!(self.state.run, RunState::Running) {
+            ctx.request_repaint_after(Duration::from_millis(RUNNING_REPAINT_MS));
+        }
+    }
+}

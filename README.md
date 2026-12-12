@@ -124,6 +124,16 @@ app = "Stocks"      # per-device override
 reboot = false
 ```
 
+## GUI
+
+TrollDeploy also ships a desktop GUI (`trolldeploy-gui`) for operators who prefer a window to the terminal. It shows attached USB devices on the left, lets you inspect a device, and runs **Install**, **Reinstall** or **Uninstall** on the selected one, with a live event log and per-run status. Device detection runs every 2 seconds; preferences (install vector app, concurrency, reinstall-by-default, reboot-after-restore) live in a settings modal and persist to `<config-dir>/trolldeploy/gui.toml`.
+
+```sh
+cargo run -p trolldeploy-gui
+```
+
+On macOS the GUI needs a `.app` bundle to launch from Finder (a bare Mach-O opens Terminal on double-click). Linux needs the GTK/X11/xkbcommon dev packages at build time, see `.github/workflows/release.yml`.
+
 ## JSON event stream
 
 With `--json`, logs and per-device events are written as NDJSON: one JSON object per line, always starting with `"schema_version":1`. UDIDs are shortened to 7 characters, and a final `summary` event carries the batch totals.

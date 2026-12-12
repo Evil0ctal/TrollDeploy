@@ -5,7 +5,7 @@
     "license": "MIT",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/Evil0ctal/TrollDeploy/releases/download/v0.1.0/trolldeploy-v0.1.0-x86_64-pc-windows-msvc.zip",
+            "url": "https://github.com/Evil0ctal/TrollDeploy/releases/download/v0.1.0/trolldeploy-v0.1.0-windows-x86_64.zip",
             "hash": "PLACEHOLDER"
         }
     },
@@ -18,7 +18,7 @@
     "autoupdate": {
         "architecture": {
             "64bit": {
-                "url": "https://github.com/Evil0ctal/TrollDeploy/releases/download/v$version/trolldeploy-v$version-x86_64-pc-windows-msvc.zip"
+                "url": "https://github.com/Evil0ctal/TrollDeploy/releases/download/v$version/trolldeploy-v$version-windows-x86_64.zip"
             }
         }
     }

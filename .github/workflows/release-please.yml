@@ -31,3 +31,44 @@ jobs:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
           target-branch: Release
+
+  bilingual-notes:
+    name: bilingual release notes
+    needs: release-please
+    if: ${{ needs.release-please.outputs.release_created == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Add Chinese headings and download tips
+        env:
+          # The PAT created the Release, so it is allowed to edit it.
+          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.release-please.outputs.tag_name }}
+        run: |
+          BODY=$(gh release view "$TAG" --json body --jq .body)
+          # Idempotent: skip if already processed.
+          if printf '%s' "$BODY" | grep -q 'Download & unpack'; then exit 0; fi
+          PREAMBLE=$(cat <<'P'
+          > **下载与解压 / Download & unpack**
+          > - Linux: `tar xzf trolldeploy-*-linux-*.tar.gz`
+          > - macOS: `tar xzf trolldeploy-*-macos-*.tar.gz && xattr -dr com.apple.quarantine ./trolldeploy*`  (解除隔离标记 / clear quarantine flag)
+          > - Windows: `Expand-Archive trolldeploy-*-windows-*.zip` 或 `unzip trolldeploy-*-windows-*.zip`
+          >
+          > 文件名格式 / File names: `trolldeploy[-gui]-<version>-<os>-<arch>` (os: linux, macos, windows; arch: x86_64, aarch64). 通配符假定下载目录中只有一个匹配文件 / the globs assume a single matching file.
+
+          ---
+          P
+          )
+          BILINGUAL=$(printf '%s\n' "$BODY" | sed -E \
+            -e 's/^### Features[[:space:]]*$/### Features · 新功能/' \
+            -e 's/^### Bug Fixes[[:space:]]*$/### Bug Fixes · 问题修复/' \
+            -e 's/^### Performance Improvements[[:space:]]*$/### Performance Improvements · 性能优化/' \
+            -e 's/^### Reverts[[:space:]]*$/### Reverts · 回退/' \
+            -e 's/^### Documentation[[:space:]]*$/### Documentation · 文档/' \
+            -e 's/^### Styles[[:space:]]*$/### Styles · 代码风格/' \
+            -e 's/^### Miscellaneous Chores[[:space:]]*$/### Miscellaneous Chores · 杂项/' \
+            -e 's/^### Code Refactoring[[:space:]]*$/### Code Refactoring · 代码重构/' \
+            -e 's/^### Tests[[:space:]]*$/### Tests · 测试/' \
+            -e 's/^### Build System[[:space:]]*$/### Build System · 构建系统/' \
+            -e 's/^### Continuous Integration[[:space:]]*$/### Continuous Integration · 持续集成/')
+          printf '%s\n\n%s\n' "$PREAMBLE" "$BILINGUAL" | gh release edit "$TAG" --notes-file -

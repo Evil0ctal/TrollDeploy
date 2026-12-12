@@ -7,12 +7,12 @@ class Trolldeploy < Formula
 
   on_macos do
     on_arm do
-      url "https://github.com/Evil0ctal/TrollDeploy/releases/download/v0.1.0/trolldeploy-v0.1.0-aarch64-apple-darwin.tar.gz"
+      url "https://github.com/Evil0ctal/TrollDeploy/releases/download/v0.1.0/trolldeploy-v0.1.0-macos-aarch64.tar.gz"
       # TODO: replaced by the release workflow once it computes the real checksum.
       sha256 "PLACEHOLDER_REPLACED_BY_RELEASE_WORKFLOW"
     end
     on_intel do
-      url "https://github.com/Evil0ctal/TrollDeploy/releases/download/v0.1.0/trolldeploy-v0.1.0-x86_64-apple-darwin.tar.gz"
+      url "https://github.com/Evil0ctal/TrollDeploy/releases/download/v0.1.0/trolldeploy-v0.1.0-macos-x86_64.tar.gz"
       # TODO: replaced by the release workflow once it computes the real checksum.
       sha256 "PLACEHOLDER_REPLACED_BY_RELEASE_WORKFLOW"
     end

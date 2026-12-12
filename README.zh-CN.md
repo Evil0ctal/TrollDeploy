@@ -38,7 +38,9 @@ cargo build --release -p trolldeploy-cli
 
 配置（**必需**）：创建仓库密钥 `RELEASE_PLEASE_TOKEN`（PAT，需 `Contents: RW` + `Pull requests: RW`）。缺少它时，release-please 无法创建发布 PR，且 `release.yml` 不会在 release-please 创建的标签上触发（GITHUB_TOKEN 产生的事件不会触发工作流）。
 
-注意：构建使用 `cargo build --locked`。若版本号提升后 `Cargo.lock` 不一致，请运行 `cargo update -w` 并将锁文件提交到发布 PR（后续可通过 `extra-files` 自动化）。
+注意：构建使用 `cargo build --locked`。release-please 通过 `extra-files` 同步 `Cargo.lock` 中三个工作区 crate 的版本号；请确认每个发布 PR 的差异中包含 `Cargo.lock`（备用方案：`cargo update -w`）。
+发布产物使用简短的 `<os>-<arch>` 后缀命名，而非 Rust 目标三元组，例如 `trolldeploy-0.1.0-linux-x86_64.tar.gz`、`trolldeploy-gui-0.1.0-macos-aarch64.tar.gz`、`trolldeploy-0.1.0-windows-x86_64.zip`（均附带 `.sha256` 校验文件）。下载链接格式：`https://github.com/Evil0ctal/TrollDeploy/releases/download/v<version>/trolldeploy-<version>-<os>-<arch>.<tar.gz|zip>`。依赖目标三元组的工具（如 cargo-binstall）需要覆盖 `pkg-url`。Release 说明为中英双语：分类标题附带中文，并在开头加入下载与解压提示。
+
 
 ## 使用方法
 

@@ -74,7 +74,6 @@ jobs:
           echo "name=$NAME" >> "$GITHUB_OUTPUT"
           echo "tag_name=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
           echo "prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
-      # No --locked: release-please bumps the workspace version but not Cargo.lock.
       # TODO: add GUI system deps here when trolldeploy-gui gains eframe/winit
       - name: Build CLI
         run: cargo build --locked --release -p trolldeploy-cli --target ${{ matrix.target }}
@@ -88,13 +87,20 @@ jobs:
           ARCHIVE: ${{ matrix.archive }}
         run: |
           mkdir -p out
+          case "$TARGET" in
+            x86_64-unknown-linux-gnu) OS=linux   ARCH=x86_64  ;;
+            x86_64-apple-darwin)      OS=macos   ARCH=x86_64  ;;
+            aarch64-apple-darwin)     OS=macos   ARCH=aarch64 ;;
+            x86_64-pc-windows-msvc)   OS=windows ARCH=x86_64  ;;
+            *) echo "::error::unknown target $TARGET"; exit 1 ;;
+          esac
           exe=""
           [[ "$ARCHIVE" == "zip" ]] && exe=".exe"
           for bin in trolldeploy trolldeploy-gui; do
             if [[ "$bin" == "trolldeploy" ]]; then
-              name="trolldeploy-${VERSION}-${TARGET}"
+              name="trolldeploy-${VERSION}-${OS}-${ARCH}"
             else
-              name="trolldeploy-gui-${VERSION}-${TARGET}"
+              name="trolldeploy-gui-${VERSION}-${OS}-${ARCH}"
             fi
             mkdir "$name"
             cp "target/${TARGET}/release/${bin}${exe}" "$name/"

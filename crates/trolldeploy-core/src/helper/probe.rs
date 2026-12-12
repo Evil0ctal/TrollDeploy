@@ -4,9 +4,9 @@ use crate::error::Result;
 use crate::transport::installation_proxy::{list_system_apps, SystemApp};
 use crate::transport::usbmux::DeviceHandle;
 
-/// Bundle ids the installed helper is known to report.
-// TODO(Task 2.11): verify against real device and add any additional observed ids
-pub const HELPER_BUNDLE_IDS: &[&str] = &["com.apple.trollstorehelper"];
+/// Sibling bundle ids that only appear once the helper has been installed.
+// Observed on two iOS 15.x devices during Task 2.11 smoke on 2026-12-12.
+pub const HELPER_SENTINEL_BUNDLE_IDS: &[&str] = &["com.apple.MBHelperApp"];
 
 /// Stock Apple bundle ids for the default fallback apps, keyed by name.
 pub const APPLE_FALLBACK_BUNDLE_IDS: &[(&str, &str)] = &[
@@ -39,17 +39,24 @@ fn normalize(name: &str) -> String {
 }
 
 /// Classify the app living in `container_uuid`.
+///
+/// Any app in `apps` carrying a helper sentinel bundle id means the helper is
+/// already installed, regardless of the target container.
 #[must_use]
 pub fn classify(apps: &[SystemApp], container_uuid: &str) -> ProbeVerdict {
+    if apps.iter().any(|a| {
+        a.bundle_identifier
+            .as_deref()
+            .is_some_and(|id| HELPER_SENTINEL_BUNDLE_IDS.contains(&id))
+    }) {
+        return ProbeVerdict::AlreadyInstalled;
+    }
     let Some(app) = apps.iter().find(|a| a.container_uuid == container_uuid) else {
         return ProbeVerdict::Ambiguous;
     };
     let Some(id) = app.bundle_identifier.as_deref() else {
         return ProbeVerdict::Ambiguous;
     };
-    if HELPER_BUNDLE_IDS.contains(&id) {
-        return ProbeVerdict::AlreadyInstalled;
-    }
     let name = normalize(&app.bundle_name);
     if APPLE_FALLBACK_BUNDLE_IDS
         .iter()

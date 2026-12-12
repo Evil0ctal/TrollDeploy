@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use trolldeploy_core::helper::probe::{classify, ProbeVerdict, HELPER_BUNDLE_IDS};
+use trolldeploy_core::helper::probe::{classify, ProbeVerdict, HELPER_SENTINEL_BUNDLE_IDS};
 use trolldeploy_core::transport::installation_proxy::SystemApp;
 
 const U: &str = "11111111-1111-1111-1111-111111111111";
@@ -22,10 +22,22 @@ fn classify_apple_tips_as_not_installed() {
 }
 
 #[test]
-fn classify_helper_bundle_id_as_installed() {
-    assert!(!HELPER_BUNDLE_IDS.is_empty());
-    let apps = vec![mk(U, "Tips", HELPER_BUNDLE_IDS[0])];
+fn classify_sentinel_sibling_as_installed() {
+    assert!(!HELPER_SENTINEL_BUNDLE_IDS.is_empty());
+    let apps = vec![
+        mk(U, "Tips", "com.apple.tips"),
+        mk("Applications", "MBHelperApp", HELPER_SENTINEL_BUNDLE_IDS[0]),
+    ];
     assert_eq!(classify(&apps, U), ProbeVerdict::AlreadyInstalled);
+}
+
+#[test]
+fn classify_sentinel_overrides_stock_tips() {
+    let stock = vec![mk(U, "Tips", "com.apple.tips")];
+    assert_eq!(classify(&stock, U), ProbeVerdict::NotInstalled);
+    let mut with_sentinel = stock;
+    with_sentinel.push(mk("Applications", "MBHelperApp", "com.apple.MBHelperApp"));
+    assert_eq!(classify(&with_sentinel, U), ProbeVerdict::AlreadyInstalled);
 }
 
 #[test]

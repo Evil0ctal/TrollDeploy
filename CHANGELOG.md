@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.1](https://github.com/Evil0ctal/TrollDeploy/compare/v0.3.0...v0.3.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **ci:** make crates.io publish job skip gracefully when CRATES_IO_TOKEN is absent ([5563bd8](https://github.com/Evil0ctal/TrollDeploy/commit/5563bd8f9266d0e7774ea044501190fe3255a3fd))
+
 ## [0.3.0](https://github.com/Evil0ctal/TrollDeploy/compare/v0.2.0...v0.3.0) (2026-12-12)
 
 

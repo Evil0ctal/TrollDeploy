@@ -266,7 +266,7 @@ async fn check_one_device(udid: &str) -> (bool, String) {
                     ),
                 ),
             },
-            Err(e) => (false, format!("fail: {e}")),
+            Err(e) => (false, format!("fail: {}", e.with_hint())),
         },
         Err(e) => (false, format!("fail: device values: {e}")),
     }

@@ -360,7 +360,7 @@ async fn run_batch(plan: Vec<PerDevice>, concurrency: u8, ctx: Ctx) -> i32 {
                     Ok((udid, Err(e))) => {
                         failed += 1;
                         if !ctx.json {
-                            eprintln!("error: {udid}: {e}");
+                            eprintln!("error: {udid}: {}", e.with_hint());
                         }
                     }
                     Err(e) => {
@@ -503,7 +503,7 @@ pub(crate) async fn install_for_watch(
                 },
             );
             if !ctx.json {
-                eprintln!("error: {udid}: {e}");
+                eprintln!("error: {udid}: {}", e.with_hint());
             }
         }
     }

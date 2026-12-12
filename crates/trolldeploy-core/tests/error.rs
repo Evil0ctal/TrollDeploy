@@ -50,3 +50,64 @@ fn display_phase2_variants() {
         "app not found: Tips; available: [Books]",
     );
 }
+
+#[test]
+fn hints_for_user_actionable_variants() {
+    use std::path::PathBuf;
+    let cases: Vec<(Error, &str)> = vec![
+        (Error::Unpaired { udid: "u".into() }, "Open Finder/iTunes"),
+        (
+            Error::Unsupported {
+                os: "iOS".into(),
+                version: "1".into(),
+                build: "b".into(),
+            },
+            "This iOS build",
+        ),
+        (Error::FindMyEnabled, "Settings"),
+        (
+            Error::AppNotFound {
+                name: "x".into(),
+                available: vec![],
+            },
+            "Pass --app",
+        ),
+        (
+            Error::NoSuitableApp {
+                tried: vec![],
+                available: vec![],
+            },
+            "No removable system app",
+        ),
+        (
+            Error::AppNotRemovable { name: "x".into() },
+            "Only apps under",
+        ),
+        (
+            Error::BlockedApp { name: "x".into() },
+            "This app is reserved",
+        ),
+        (
+            Error::HelperMismatch {
+                expected_sha256: "a".into(),
+                got_sha256: "b".into(),
+            },
+            "The helper binary",
+        ),
+        (
+            Error::ConfigParse {
+                path: PathBuf::from("devices.toml"),
+                reason: "r".into(),
+            },
+            "Open your devices.toml",
+        ),
+    ];
+    for (e, prefix) in cases {
+        let h = e.hint().unwrap_or_else(|| panic!("no hint for {e}"));
+        assert!(h.starts_with(prefix), "{h}");
+        assert!(e.with_hint().contains("\n  hint: "));
+    }
+    assert!(Error::Transport("t".into()).hint().is_none());
+    assert!(Error::WatchCancelled.hint().is_none());
+    assert_eq!(Error::Http("h".into()).with_hint(), "HTTP error: h");
+}

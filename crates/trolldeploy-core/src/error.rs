@@ -55,6 +55,50 @@ pub enum Error {
     Plist(String),
 }
 
+impl Error {
+    /// One-line, user-actionable hint for errors the user can fix.
+    #[must_use]
+    pub fn hint(&self) -> Option<&'static str> {
+        match self {
+            Error::Unpaired { .. } => Some(
+                "Open Finder/iTunes with the device plugged in and tap 'Trust This Computer' on the device.",
+            ),
+            Error::Unsupported { .. } => Some(
+                "This iOS build is outside the TrollStore helper's supported window; see the README for the current list.",
+            ),
+            Error::FindMyEnabled => Some(
+                "Settings → [Your Name] → Find My → Find My iPhone → Off. Then unplug and replug the device.",
+            ),
+            Error::AppNotFound { .. } => Some(
+                "Pass --app with an app from the available list, or let the default fallback chain pick one.",
+            ),
+            Error::NoSuitableApp { .. } => Some(
+                "No removable system app available. Reinstall Tips, GarageBand, iMovie, or similar from the App Store.",
+            ),
+            Error::AppNotRemovable { .. } => Some(
+                "Only apps under /private/var/containers/Bundle/Application can be used as install vectors.",
+            ),
+            Error::BlockedApp { .. } => Some(
+                "This app is reserved and cannot be used as an install vector. Pick a non-system app like Tips or GarageBand.",
+            ),
+            Error::HelperMismatch { .. } => Some(
+                "The helper binary on disk doesn't match the pinned SHA-256. Pass --helper-unverified only if you know why.",
+            ),
+            Error::ConfigParse { .. } => Some("Open your devices.toml and fix the reported field."),
+            _ => None,
+        }
+    }
+
+    /// Display text followed by an indented `hint:` line when one exists.
+    #[must_use]
+    pub fn with_hint(&self) -> String {
+        match self.hint() {
+            Some(h) => format!("{self}\n  hint: {h}"),
+            None => self.to_string(),
+        }
+    }
+}
+
 fn join_list(items: &[String]) -> String {
     items.join(", ")
 }

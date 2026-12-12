@@ -117,7 +117,7 @@ pub async fn run(args: &WatchArgs, json: bool) -> i32 {
             }
         }
         Err(e) => {
-            eprintln!("error: {e}");
+            eprintln!("error: {}", e.with_hint());
             EXIT_FAILURE
         }
     }

@@ -65,3 +65,68 @@ fn install_all_with_zero_devices_exits_two() {
         .failure()
         .code(2);
 }
+
+/// Serve one `ListDevices` reply on a Unix socket, reporting a single
+/// network (Wi-Fi) device, then return the socket path.
+#[cfg(unix)]
+fn fake_usbmuxd_with_wifi_device(dir: &std::path::Path) -> std::path::PathBuf {
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixListener;
+
+    let path = dir.join("usbmuxd.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    std::thread::spawn(move || {
+        let body = r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>DeviceList</key><array><dict>
+<key>DeviceID</key><integer>7</integer>
+<key>MessageType</key><string>Attached</string>
+<key>Properties</key><dict>
+<key>ConnectionType</key><string>Network</string>
+<key>DeviceID</key><integer>7</integer>
+<key>SerialNumber</key><string>00008030-000A1B2C3D4E5F60</string>
+<key>EscapedFullServiceName</key><string>x._apple-mobdev2._tcp.local.</string>
+<key>NetworkAddress</key><data>AhAAAMCoAQEAAAAAAAAAAA==</data>
+</dict></dict></array></dict></plist>"#;
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { return };
+            let mut hdr = [0u8; 16];
+            if s.read_exact(&mut hdr).is_err() {
+                continue;
+            }
+            let len = u32::from_le_bytes(hdr[0..4].try_into().unwrap()) as usize;
+            let mut rest = vec![0u8; len - 16];
+            let _ = s.read_exact(&mut rest);
+            let total = u32::try_from(16 + body.len()).unwrap();
+            let mut reply = Vec::new();
+            reply.extend_from_slice(&total.to_le_bytes());
+            reply.extend_from_slice(&1u32.to_le_bytes());
+            reply.extend_from_slice(&8u32.to_le_bytes());
+            reply.extend_from_slice(&hdr[12..16]);
+            reply.extend_from_slice(body.as_bytes());
+            let _ = s.write_all(&reply);
+        }
+    });
+    path
+}
+
+#[cfg(unix)]
+#[test]
+fn install_all_skips_wifi_devices_with_warning() {
+    // R1: a Wi-Fi-only fleet yields an empty plan and a stderr warning that
+    // names the skipped device.
+    let dir = std::env::temp_dir().join(format!("td-fake-mux-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let sock = fake_usbmuxd_with_wifi_device(&dir);
+    let out = Command::cargo_bin("trolldeploy")
+        .unwrap()
+        .args(["install", "--all"])
+        .env("USBMUXD_SOCKET_ADDRESS", &sock)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("skipping Wi-Fi device 00008030-000A1B2C3D4E5F60"),
+        "stderr: {stderr}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

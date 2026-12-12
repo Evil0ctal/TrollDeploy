@@ -3,6 +3,7 @@
 
 //! `trolldeploy doctor`: diagnose the host environment and attached devices.
 
+use std::io::IsTerminal;
 use std::time::Duration;
 
 use serde::Serialize;
@@ -12,6 +13,8 @@ use trolldeploy_core::transport::lockdown::{self, PairState};
 use trolldeploy_core::transport::usbmux::{self, DeviceInfo};
 
 const MIN_FREE_BYTES: u64 = 100 * 1024 * 1024;
+const ANSI_BOLD: &str = "\x1b[1m";
+const ANSI_RESET: &str = "\x1b[0m";
 const HEAD_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Outcome of one check.
@@ -24,6 +27,14 @@ pub enum CheckStatus {
 }
 
 impl CheckStatus {
+    fn ansi(self) -> &'static str {
+        match self {
+            Self::Pass => "\x1b[32m",
+            Self::Fail => "\x1b[31m",
+            Self::Skip => "\x1b[33m",
+        }
+    }
+
     fn label(self) -> &'static str {
         match self {
             Self::Pass => "pass",
@@ -78,27 +89,46 @@ pub async fn run(json: bool) -> i32 {
     if json {
         println!("{}", serde_json::json!({ "checks": checks }));
     } else {
-        print_table(&checks);
+        print_table(&checks, std::io::stdout().is_terminal());
     }
     i32::from(checks.iter().any(|c| c.status == CheckStatus::Fail))
 }
 
-fn print_table(checks: &[CheckRecord]) {
+fn print_table(checks: &[CheckRecord], color: bool) {
     let width = checks
         .iter()
         .map(|c| c.name.len())
         .max()
         .unwrap_or(5)
         .max(5);
-    println!("{:<width$}  {:<6}  HINT", "CHECK", "STATUS");
+    println!("{}", header_line(width, color));
     for c in checks {
-        println!(
-            "{:<width$}  {:<6}  {}",
-            c.name,
-            c.status.label(),
-            c.hint.as_deref().unwrap_or("")
-        );
+        println!("{}", row_line(c, width, color));
     }
+}
+
+fn header_line(width: usize, color: bool) -> String {
+    let line = format!("{:<width$}  {:<6}  HINT", "CHECK", "STATUS");
+    if color {
+        format!("{ANSI_BOLD}{line}{ANSI_RESET}")
+    } else {
+        line
+    }
+}
+
+fn row_line(c: &CheckRecord, width: usize, color: bool) -> String {
+    // Pad before colorizing so escape codes do not break column alignment.
+    let status = format!("{:<6}", c.status.label());
+    let status = if color {
+        format!("{}{status}{ANSI_RESET}", c.status.ansi())
+    } else {
+        status
+    };
+    format!(
+        "{:<width$}  {status}  {}",
+        c.name,
+        c.hint.as_deref().unwrap_or("")
+    )
 }
 
 async fn check_release_url() -> CheckRecord {
@@ -271,6 +301,14 @@ mod tests {
     fn status_serializes_snake_case() {
         let v = serde_json::to_value(CheckStatus::Skip).unwrap();
         assert_eq!(v, "skip");
+    }
+
+    #[test]
+    fn color_only_when_requested() {
+        let c = rec("x", CheckStatus::Pass, None);
+        assert!(row_line(&c, 5, true).contains("\x1b[32mpass  \x1b[0m"));
+        assert!(!row_line(&c, 5, false).contains('\x1b'));
+        assert!(!header_line(5, false).contains('\x1b'));
     }
 
     #[tokio::test]

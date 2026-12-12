@@ -16,7 +16,11 @@ fn doctor_runs_without_device() {
         .assert()
         .failure()
         .code(1)
-        .stdout(contains("usbmuxd").and(contains("fail")));
+        .stdout(
+            contains("usbmuxd")
+                .and(contains("fail"))
+                .and(contains("\x1b[").not()),
+        );
 }
 
 #[test]

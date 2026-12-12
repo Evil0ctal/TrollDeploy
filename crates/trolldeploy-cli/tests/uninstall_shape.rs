@@ -36,3 +36,24 @@ fn top_level_help_lists_uninstall() {
         .success()
         .stdout(predicates::str::contains("uninstall"));
 }
+
+#[test]
+fn uninstall_json_stdout_is_ndjson_only() {
+    let mut cmd = Command::cargo_bin("trolldeploy").unwrap();
+    let out = cmd
+        .args(["--json", "uninstall", "--udid", "0123456789abcdef"])
+        .env("USBMUXD_SOCKET_ADDRESS", "127.0.0.1:1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        !stdout.trim().is_empty(),
+        "expected NDJSON events on stdout"
+    );
+    for line in stdout.lines() {
+        let v: serde_json::Value =
+            serde_json::from_str(line).unwrap_or_else(|e| panic!("non-JSON stdout {line:?}: {e}"));
+        assert_eq!(v["schema_version"], 1);
+    }
+    assert!(stdout.lines().last().unwrap().contains("\"summary\""));
+}

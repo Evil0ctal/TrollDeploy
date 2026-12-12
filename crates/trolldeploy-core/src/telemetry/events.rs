@@ -24,14 +24,32 @@ const SHORT_UDID_LEN: usize = 7;
 /// A per-device pipeline event. Open set: new variants may be added.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event<'a> {
-    PairCheck { status: &'a str },
-    ProbeResult { already_installed: bool },
-    SkippedAlreadyInstalled { app: &'a str },
-    AppResolved { app: &'a str, via: &'a str },
+    PairCheck {
+        status: &'a str,
+    },
+    ProbeResult {
+        already_installed: bool,
+    },
+    SkippedAlreadyInstalled {
+        app: &'a str,
+    },
+    AppResolved {
+        app: &'a str,
+        via: &'a str,
+    },
     RestoreStart,
     RestoreComplete,
-    Installed { elapsed_ms: u64 },
-    Failed { error: &'a str, classified: &'a str },
+    Installed {
+        elapsed_ms: u64,
+    },
+    Failed {
+        error: &'a str,
+        classified: &'a str,
+    },
+    /// Outcome of an `uninstall` device check (`clean`, `needs_appstore_redownload`, `unsupported`).
+    UninstallCheck {
+        outcome: &'a str,
+    },
 }
 
 /// Final batch counters, emitted as the `summary` event.
@@ -40,6 +58,16 @@ pub struct SummaryCounts {
     pub total: u32,
     pub installed: u32,
     pub skipped: u32,
+    pub failed: u32,
+    pub unsupported: u32,
+}
+
+/// Final `uninstall` counters, emitted as the `summary` event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UninstallSummaryCounts {
+    pub total: u32,
+    pub clean: u32,
+    pub needs_appstore_redownload: u32,
     pub failed: u32,
     pub unsupported: u32,
 }
@@ -109,6 +137,21 @@ impl Emitter {
         self.write_line(&build_line(None, "summary", payload));
     }
 
+    /// Emit the `uninstall` batch summary event.
+    pub fn uninstall_summary(&self, counts: UninstallSummaryCounts) {
+        if self.sink.is_none() {
+            return;
+        }
+        let payload = json!({
+            "total": counts.total,
+            "clean": counts.clean,
+            "needs_appstore_redownload": counts.needs_appstore_redownload,
+            "failed": counts.failed,
+            "unsupported": counts.unsupported,
+        });
+        self.write_line(&build_line(None, "summary", payload));
+    }
+
     fn write_line(&self, line: &Value) {
         let Some(sink) = &self.sink else { return };
         // A poisoned lock only means another writer panicked mid-line; keep going.
@@ -161,6 +204,7 @@ fn event_kind_and_payload(event: &Event<'_>) -> (&'static str, Value) {
             "failed",
             json!({ "error": error, "classified": classified }),
         ),
+        Event::UninstallCheck { outcome } => ("uninstall_check", json!({ "outcome": outcome })),
     }
 }
 

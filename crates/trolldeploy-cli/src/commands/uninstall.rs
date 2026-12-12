@@ -37,6 +37,7 @@ use tokio::task::JoinSet;
 use trolldeploy_core::config::fleet;
 use trolldeploy_core::error::{Error, Result};
 use trolldeploy_core::helper::probe::HELPER_SENTINEL_BUNDLE_IDS;
+use trolldeploy_core::telemetry::events::{classify_error, Emitter, Event, UninstallSummaryCounts};
 use trolldeploy_core::transport::installation_proxy::{self, SystemApp};
 use trolldeploy_core::transport::lockdown::PairState;
 use trolldeploy_core::transport::usbmux::{ConnectionType, DeviceHandle};
@@ -127,6 +128,11 @@ async fn resolve_udids(args: &UninstallArgs) -> Result<Vec<String>> {
 /// Drive the plan through a bounded pool of concurrent per-device checks.
 async fn run_batch(udids: Vec<String>, concurrency: u8, json: bool) -> i32 {
     let total = udids.len();
+    let emitter = if json {
+        Emitter::stdout_json()
+    } else {
+        Emitter::disabled()
+    };
     let mut set: JoinSet<(String, Result<DeviceOutcome>)> = JoinSet::new();
     let mut queue: std::collections::VecDeque<String> = udids.into();
 
@@ -149,21 +155,41 @@ async fn run_batch(udids: Vec<String>, concurrency: u8, json: bool) -> i32 {
         match joined {
             Ok((udid, Ok(DeviceOutcome::Absent))) => {
                 absent += 1;
+                emitter.emit(&udid, Event::UninstallCheck { outcome: "clean" });
                 if !json {
                     println!("ABSENT {udid}: no helper detected on this device");
                 }
             }
             Ok((udid, Ok(DeviceOutcome::StillPresent))) => {
                 still_present += 1;
+                emitter.emit(
+                    &udid,
+                    Event::UninstallCheck {
+                        outcome: "needs_appstore_redownload",
+                    },
+                );
                 if !json {
                     println!("MANUAL-STEP-REQUIRED {udid}");
                 }
             }
-            Ok((_udid, Ok(DeviceOutcome::Unsupported))) => {
+            Ok((udid, Ok(DeviceOutcome::Unsupported))) => {
                 unsupported += 1;
+                emitter.emit(
+                    &udid,
+                    Event::UninstallCheck {
+                        outcome: "unsupported",
+                    },
+                );
             }
             Ok((udid, Err(e))) => {
                 failed += 1;
+                emitter.emit(
+                    &udid,
+                    Event::Failed {
+                        error: &e.to_string(),
+                        classified: classify_error(&e),
+                    },
+                );
                 if !json {
                     eprintln!("error: {udid}: {}", e.with_hint());
                 }
@@ -181,6 +207,15 @@ async fn run_batch(udids: Vec<String>, concurrency: u8, json: bool) -> i32 {
              {unsupported} unsupported"
         );
     }
+
+    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    emitter.uninstall_summary(UninstallSummaryCounts {
+        total: count(total),
+        clean: count(absent),
+        needs_appstore_redownload: count(still_present),
+        failed: count(failed),
+        unsupported: count(unsupported),
+    });
 
     classify_exit(absent, still_present, failed, unsupported, total)
 }
@@ -251,10 +286,10 @@ fn helper_sentinel_present(apps: &[SystemApp]) -> bool {
 }
 
 /// Print the manual steps required to restore the device to its pre-helper
-/// state. Printed to stdout since it's the actionable result for this
-/// device, not an error.
+/// state. Written to stderr (operator diagnostics, not data) so stdout stays
+/// reserved for `--json` NDJSON events.
 fn print_guidance(udid: &str) {
-    println!(
+    eprintln!(
         "{udid}: TrollStore helper detected.\n\
          This tool cannot remove the TrollStore helper automatically: the backup\n\
          restore mechanism used to install it has no delete primitive, so it can\n\

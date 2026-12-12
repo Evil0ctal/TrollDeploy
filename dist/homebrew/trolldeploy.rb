@@ -3,17 +3,17 @@
 class Trolldeploy < Formula
   desc "Deploy TrollStore helper onto iOS devices from the command line"
   homepage "https://github.com/Evil0ctal/TrollDeploy"
-  version "0.1.1"
+  version "0.2.0"
   license "MIT"
 
   on_macos do
     on_arm do
-      url "https://github.com/Evil0ctal/TrollDeploy/releases/download/v0.1.1/trolldeploy-0.1.1-macos-aarch64.tar.gz"
+      url "https://github.com/Evil0ctal/TrollDeploy/releases/download/v0.2.0/trolldeploy-0.2.0-macos-aarch64.tar.gz"
       # Real hashes: see the 'For maintainers' section of each GitHub Release.
       sha256 "PLACEHOLDER_REPLACED_BY_RELEASE_WORKFLOW"
     end
     on_intel do
-      url "https://github.com/Evil0ctal/TrollDeploy/releases/download/v0.1.1/trolldeploy-0.1.1-macos-x86_64.tar.gz"
+      url "https://github.com/Evil0ctal/TrollDeploy/releases/download/v0.2.0/trolldeploy-0.2.0-macos-x86_64.tar.gz"
       # Real hashes: see the 'For maintainers' section of each GitHub Release.
       sha256 "PLACEHOLDER_REPLACED_BY_RELEASE_WORKFLOW"
     end
@@ -21,7 +21,7 @@ class Trolldeploy < Formula
 
   on_linux do
     on_intel do
-      url "https://github.com/Evil0ctal/TrollDeploy/releases/download/v0.1.1/trolldeploy-0.1.1-linux-x86_64.tar.gz"
+      url "https://github.com/Evil0ctal/TrollDeploy/releases/download/v0.2.0/trolldeploy-0.2.0-linux-x86_64.tar.gz"
       # Real hashes: see the 'For maintainers' section of each GitHub Release.
       sha256 "PLACEHOLDER_REPLACED_BY_RELEASE_WORKFLOW"
     end

@@ -6,8 +6,8 @@ use std::path::Path;
 use serde::Deserialize;
 
 use crate::error::{Error, Result};
+use crate::udid::{is_valid_udid, EXPECTED_SHAPES};
 
-const UDID_LEN: usize = 40;
 const CONCURRENCY_RANGE: std::ops::RangeInclusive<u8> = 1..=8;
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -59,7 +59,10 @@ fn validate(cfg: &FleetConfig) -> std::result::Result<(), String> {
     let mut seen = HashSet::new();
     for d in &cfg.devices {
         if !is_valid_udid(&d.udid) {
-            return Err(format!("invalid UDID shape: {}", d.udid));
+            return Err(format!(
+                "invalid UDID shape: {} (expected {EXPECTED_SHAPES})",
+                d.udid
+            ));
         }
         if !seen.insert(d.udid.as_str()) {
             return Err(format!("duplicate device UDID: {}", d.udid));
@@ -71,8 +74,4 @@ fn validate(cfg: &FleetConfig) -> std::result::Result<(), String> {
         }
     }
     Ok(())
-}
-
-fn is_valid_udid(s: &str) -> bool {
-    s.len() == UDID_LEN && s.bytes().all(|b| b.is_ascii_hexdigit())
 }

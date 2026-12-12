@@ -119,3 +119,28 @@ udid = "6618c3a75e68948f3cf4dd651a0573e7ca8397d3"
         other => panic!("expected ConfigParse, got {other:?}"),
     }
 }
+
+#[test]
+fn parse_modern_and_mixed_udids() {
+    let f = write(
+        r#"
+[[devices]]
+udid = "00008110-001A2B3C4D5E6F78"
+[[devices]]
+udid = "6618c3a75e68948f3cf4dd651a0573e7ca8397d3"
+"#,
+    );
+    let cfg: FleetConfig = parse(f.path()).unwrap();
+    assert_eq!(cfg.devices.len(), 2);
+}
+
+#[test]
+fn reject_malformed_modern_udid() {
+    let f = write(
+        r#"
+[[devices]]
+udid = "0000811-0001A2B3C4D5E6F78"
+"#,
+    );
+    assert!(parse(f.path()).is_err());
+}

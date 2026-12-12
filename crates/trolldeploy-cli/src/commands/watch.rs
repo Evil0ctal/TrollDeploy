@@ -12,6 +12,7 @@ use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use trolldeploy_core::telemetry::events::Emitter;
 use trolldeploy_core::transport::installation_proxy::AppSource;
+use trolldeploy_core::udid::{is_valid_udid, EXPECTED_SHAPES};
 use trolldeploy_core::watch::{self, WatchConfig};
 
 use super::install::{install_for_watch, WatchInstall};
@@ -23,7 +24,6 @@ const EXIT_FAILURE: i32 = 1;
 const EXIT_CONFIG_FATAL: i32 = 2;
 const CONCURRENT_MIN: u8 = 1;
 const CONCURRENT_MAX: u8 = 8;
-const UDID_HEX_LEN: usize = 40;
 
 /// Run `trolldeploy watch`. Returns the process exit code.
 pub async fn run(args: &WatchArgs, json: bool) -> i32 {
@@ -129,7 +129,9 @@ fn build_allowlist(args: &WatchArgs) -> Result<HashSet<String>, String> {
     for raw in &args.allowlist {
         let udid = raw.trim();
         if !is_valid_udid(udid) {
-            return Err(format!("invalid UDID in --allowlist: {raw}"));
+            return Err(format!(
+                "invalid UDID in --allowlist: {raw} (expected {EXPECTED_SHAPES})"
+            ));
         }
         set.insert(udid.to_owned());
     }
@@ -164,10 +166,6 @@ fn parse_allowlist(text: &str, path: &Path) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-fn is_valid_udid(s: &str) -> bool {
-    s.len() == UDID_HEX_LEN && s.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -191,7 +189,15 @@ mod tests {
     #[test]
     fn udid_validation() {
         assert!(is_valid_udid(U1));
+        assert!(is_valid_udid("00008110-001A2B3C4D5E6F78"));
         assert!(!is_valid_udid("abc"));
         assert!(!is_valid_udid(&"z".repeat(40)));
+    }
+
+    #[test]
+    fn parse_accepts_modern_udid() {
+        let text = format!("{U1}\n00008110-001A2B3C4D5E6F78\n");
+        let set = parse_allowlist(&text, Path::new("f")).unwrap();
+        assert_eq!(set.len(), 2);
     }
 }

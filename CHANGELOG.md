@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/Evil0ctal/TrollDeploy/compare/v0.3.1...v0.4.0) (2026-12-12)
+
+
+### Features
+
+* **gui:** auto-probe helper status on selection + multi-select batch operations ([f25534f](https://github.com/Evil0ctal/TrollDeploy/commit/f25534fbc038b5cbb432c1d9d0212b5377cd349b))
+
 ## [0.3.1](https://github.com/Evil0ctal/TrollDeploy/compare/v0.3.0...v0.3.1) (2026-12-12)
 
 

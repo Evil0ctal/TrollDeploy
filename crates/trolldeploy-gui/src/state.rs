@@ -6,6 +6,7 @@
 //! All mutation goes through [`AppState::apply`], which is deliberately
 //! free of egui and tokio so the state machine stays unit testable.
 
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use trolldeploy_core::doctor::CheckRecord;
@@ -72,6 +73,66 @@ pub struct DeviceDetails {
     pub supported: bool,
 }
 
+/// Helper-presence status the UI shows as a badge beside the selected device.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum ProbeStatus {
+    /// No probe has ever been attempted (or the entry is fresh).
+    #[default]
+    Unknown,
+    /// A probe task is in flight.
+    Probing,
+    /// Probe succeeded and the helper is present.
+    Installed,
+    /// Probe succeeded and the helper is not present.
+    NotInstalled,
+    /// Probe failed; message is user-friendly, no sensitive data.
+    Error(String),
+}
+
+/// Cached per-device probe outcome with the moment it was recorded.
+#[derive(Debug, Clone)]
+pub struct ProbeEntry {
+    pub status: ProbeStatus,
+    pub updated: Instant,
+}
+
+impl ProbeEntry {
+    #[must_use]
+    pub fn new(status: ProbeStatus) -> Self {
+        Self {
+            status,
+            updated: Instant::now(),
+        }
+    }
+}
+
+/// Which batch action the user pressed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BatchKind {
+    Install,
+    Reinstall,
+    Uninstall,
+}
+
+/// A terminal per-device outcome rendered in the batch log.
+#[derive(Debug, Clone)]
+pub struct BatchResult {
+    pub udid: String,
+    pub kind: BatchKind,
+    pub message: String,
+    pub success: bool,
+    pub elapsed: Duration,
+}
+
+/// Running counters for the active or last batch run.
+#[derive(Debug, Clone, Default)]
+pub struct BatchSummary {
+    pub total: usize,
+    pub installed: usize,
+    pub skipped: usize,
+    pub failed: usize,
+}
+
 /// Messages the UI thread consumes in `update()`.
 #[derive(Debug, Clone)]
 pub enum UiEvent {
@@ -91,6 +152,16 @@ pub enum UiEvent {
     DoctorStarted,
     /// Doctor run finished with a full set of check records.
     DoctorResults(Vec<CheckRecord>),
+    /// Helper probe for `udid` has begun; UI should flip the badge to Probing.
+    ProbeStarted { udid: String },
+    /// Helper probe for `udid` has resolved.
+    ProbeComplete { udid: String, status: ProbeStatus },
+    /// A batch of per-device jobs has begun; `total` is the dispatched size.
+    BatchStarted { total: usize },
+    /// One device finished its batch job.
+    BatchItemDone(BatchResult),
+    /// The batch finished all its work (success or partial).
+    BatchFinished,
 }
 
 /// Upper bound on the log buffer per device, in lines.
@@ -108,6 +179,11 @@ pub fn push_log(log: &mut Vec<String>, line: String) {
     }
 }
 
+/// Freshness window for cached probe results; past this we re-probe.
+pub const PROBE_STALE_AFTER: Duration = Duration::from_secs(60);
+/// Upper bound on the batch log so a huge run cannot balloon memory.
+pub const BATCH_LOG_CAP: usize = 500;
+
 /// Core, egui-free application state.
 #[derive(Debug, Default)]
 pub struct AppState {
@@ -121,6 +197,18 @@ pub struct AppState {
     pub doctor_running: bool,
     /// Latest Doctor results, in the order `run_checks` emits them.
     pub doctor_results: Vec<CheckRecord>,
+    /// Checked UDIDs for batch operations. Row focus is separate; a
+    /// checkbox click toggles membership here without changing `selected`.
+    pub checked: HashSet<String>,
+    /// Latest probe outcome per device, keyed by UDID.
+    pub probe_status: HashMap<String, ProbeEntry>,
+    /// True while a batch run is in flight.
+    pub batch_running: bool,
+    /// Counters for the active or most-recent batch.
+    pub batch_summary: BatchSummary,
+    /// Terminal outcomes for the current or most-recent batch, in arrival
+    /// order; the UI may sort by UDID at render time.
+    pub batch_log: Vec<BatchResult>,
 }
 
 impl AppState {
@@ -163,7 +251,94 @@ impl AppState {
                 self.doctor_running = false;
                 self.doctor_results = records;
             }
+            UiEvent::ProbeStarted { udid } => {
+                self.probe_status
+                    .insert(udid, ProbeEntry::new(ProbeStatus::Probing));
+            }
+            UiEvent::ProbeComplete { udid, status } => {
+                self.probe_status.insert(udid, ProbeEntry::new(status));
+            }
+            UiEvent::BatchStarted { total } => {
+                self.batch_running = true;
+                self.batch_summary = BatchSummary {
+                    total,
+                    ..BatchSummary::default()
+                };
+                self.batch_log.clear();
+            }
+            UiEvent::BatchItemDone(result) => {
+                if result.success {
+                    if result.message.to_lowercase().contains("skip") {
+                        self.batch_summary.skipped += 1;
+                    } else {
+                        self.batch_summary.installed += 1;
+                    }
+                } else {
+                    self.batch_summary.failed += 1;
+                }
+                if self.batch_log.len() >= BATCH_LOG_CAP {
+                    self.batch_log.remove(0);
+                }
+                // Refresh the per-device probe entry so the badge updates
+                // after a batch Install/Reinstall/Uninstall without a
+                // separate selection-change probe.
+                if result.success {
+                    let status = match result.kind {
+                        BatchKind::Install | BatchKind::Reinstall => ProbeStatus::Installed,
+                        BatchKind::Uninstall => ProbeStatus::NotInstalled,
+                    };
+                    self.probe_status
+                        .insert(result.udid.clone(), ProbeEntry::new(status));
+                }
+                self.batch_log.push(result);
+            }
+            UiEvent::BatchFinished => {
+                self.batch_running = false;
+            }
         }
+    }
+
+    /// True when the cached probe for `udid` is older than
+    /// [`PROBE_STALE_AFTER`] or missing. Probing entries are never stale.
+    #[must_use]
+    pub fn needs_probe(&self, udid: &str) -> bool {
+        match self.probe_status.get(udid) {
+            None => true,
+            Some(entry) => {
+                !matches!(entry.status, ProbeStatus::Probing)
+                    && entry.updated.elapsed() >= PROBE_STALE_AFTER
+            }
+        }
+    }
+
+    /// Toggle checkbox membership for `udid`.
+    pub fn toggle_checked(&mut self, udid: &str) {
+        if self.checked.contains(udid) {
+            self.checked.remove(udid);
+        } else {
+            self.checked.insert(udid.to_owned());
+        }
+    }
+
+    /// Replace `checked` with all currently attached UDIDs.
+    pub fn check_all(&mut self) {
+        self.checked = self.devices.iter().map(|d| d.udid.clone()).collect();
+    }
+
+    /// Clear every checkbox.
+    pub fn uncheck_all(&mut self) {
+        self.checked.clear();
+    }
+
+    /// Invert checkbox membership over the attached device list.
+    pub fn invert_checked(&mut self) {
+        let mut next: HashSet<String> = HashSet::with_capacity(self.devices.len());
+        for row in &self.devices {
+            if !self.checked.contains(&row.udid) {
+                next.insert(row.udid.clone());
+            }
+        }
+        self.checked = next;
     }
 
     /// Replace the device list while preserving per-row detail we already
@@ -186,6 +361,10 @@ impl AppState {
                 self.selected = None;
             }
         }
+        let present: HashSet<&str> = next.iter().map(|d| d.udid.as_str()).collect();
+        self.checked.retain(|u| present.contains(u.as_str()));
+        self.probe_status
+            .retain(|u, _| present.contains(u.as_str()));
         self.devices = next;
     }
 
@@ -298,5 +477,104 @@ mod tests {
     fn device_row_short_udid_truncates() {
         let row = DeviceRow::from_info(&usb("abcdefghij"));
         assert_eq!(row.short_udid(), "abcdefg");
+    }
+
+    #[test]
+    fn probe_status_defaults_to_unknown_absent() {
+        let s = AppState::default();
+        assert!(!s.probe_status.contains_key("A"));
+        // needs_probe should be true for an unknown device so the UI kicks one.
+        assert!(s.needs_probe("A"));
+    }
+
+    #[test]
+    fn toggling_checkbox_adds_then_removes() {
+        let mut s = AppState::default();
+        s.apply(UiEvent::DevicesRefreshed(vec![usb("A"), usb("B")]));
+        s.toggle_checked("A");
+        assert!(s.checked.contains("A"));
+        assert_eq!(s.checked.len(), 1);
+        s.toggle_checked("A");
+        assert!(!s.checked.contains("A"));
+    }
+
+    #[test]
+    fn invert_selection_flips_membership() {
+        let mut s = AppState::default();
+        s.apply(UiEvent::DevicesRefreshed(vec![
+            usb("A"),
+            usb("B"),
+            usb("C"),
+        ]));
+        s.toggle_checked("A");
+        s.invert_checked();
+        assert!(!s.checked.contains("A"));
+        assert!(s.checked.contains("B"));
+        assert!(s.checked.contains("C"));
+    }
+
+    #[test]
+    fn reconcile_drops_checks_for_gone_devices() {
+        let mut s = AppState::default();
+        s.apply(UiEvent::DevicesRefreshed(vec![usb("A"), usb("B")]));
+        s.toggle_checked("A");
+        s.toggle_checked("B");
+        s.apply(UiEvent::DevicesRefreshed(vec![usb("A")]));
+        assert!(s.checked.contains("A"));
+        assert!(!s.checked.contains("B"));
+    }
+
+    #[test]
+    fn probe_complete_records_status() {
+        let mut s = AppState::default();
+        s.apply(UiEvent::DevicesRefreshed(vec![usb("A")]));
+        s.apply(UiEvent::ProbeStarted { udid: "A".into() });
+        assert!(matches!(
+            s.probe_status.get("A").map(|e| &e.status),
+            Some(ProbeStatus::Probing)
+        ));
+        s.apply(UiEvent::ProbeComplete {
+            udid: "A".into(),
+            status: ProbeStatus::Installed,
+        });
+        assert!(matches!(
+            s.probe_status.get("A").map(|e| &e.status),
+            Some(ProbeStatus::Installed)
+        ));
+        // Not stale immediately after recording.
+        assert!(!s.needs_probe("A"));
+    }
+
+    #[test]
+    fn batch_summary_counts_results() {
+        let mut s = AppState::default();
+        s.apply(UiEvent::BatchStarted { total: 3 });
+        s.apply(UiEvent::BatchItemDone(BatchResult {
+            udid: "A".into(),
+            kind: BatchKind::Install,
+            message: "Installed".into(),
+            success: true,
+            elapsed: Duration::from_millis(100),
+        }));
+        s.apply(UiEvent::BatchItemDone(BatchResult {
+            udid: "B".into(),
+            kind: BatchKind::Install,
+            message: "Skipped (helper already present)".into(),
+            success: true,
+            elapsed: Duration::from_millis(50),
+        }));
+        s.apply(UiEvent::BatchItemDone(BatchResult {
+            udid: "C".into(),
+            kind: BatchKind::Install,
+            message: "Boom".into(),
+            success: false,
+            elapsed: Duration::from_millis(10),
+        }));
+        s.apply(UiEvent::BatchFinished);
+        assert_eq!(s.batch_summary.installed, 1);
+        assert_eq!(s.batch_summary.skipped, 1);
+        assert_eq!(s.batch_summary.failed, 1);
+        assert_eq!(s.batch_log.len(), 3);
+        assert!(!s.batch_running);
     }
 }

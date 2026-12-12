@@ -13,18 +13,18 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use tokio::sync::mpsc::UnboundedSender;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Semaphore};
 use tokio::task::JoinHandle;
 
 use trolldeploy_core::doctor;
 use trolldeploy_core::error::Error;
-use trolldeploy_core::helper::probe::HELPER_SENTINEL_BUNDLE_IDS;
+use trolldeploy_core::helper::probe::{self, HELPER_SENTINEL_BUNDLE_IDS};
 use trolldeploy_core::install::{self, InstallEvent, InstallOptions, PipelineOutcome};
 use trolldeploy_core::transport::installation_proxy::{self, AppSource};
 use trolldeploy_core::transport::lockdown::{self, PairState};
 use trolldeploy_core::transport::usbmux;
 
-use crate::state::{DeviceDetails, UiEvent};
+use crate::state::{BatchKind, BatchResult, DeviceDetails, ProbeStatus, UiEvent};
 
 /// Clonable wake-up handle: send an event, then repaint.
 #[derive(Clone)]
@@ -272,6 +272,202 @@ pub fn spawn_uninstall_check(
             elapsed,
         });
     })
+}
+
+/// Resolve the current `AppSource` from the settings string (empty = fallback).
+#[must_use]
+pub fn app_source_for(app: Option<&str>) -> AppSource {
+    match app {
+        Some(s) if !s.trim().is_empty() => AppSource::Explicit(s.to_string()),
+        _ => AppSource::DefaultWithFallback,
+    }
+}
+
+/// Probe helper presence for `udid` using `app` as the target vector. Emits
+/// `ProbeStarted` immediately so the UI can flip the badge, then
+/// `ProbeComplete` with the resolved status.
+pub fn spawn_probe(
+    handle: &tokio::runtime::Handle,
+    notifier: Notifier,
+    udid: String,
+    app: AppSource,
+) -> JoinHandle<()> {
+    notifier.emit(UiEvent::ProbeStarted { udid: udid.clone() });
+    handle.spawn(async move {
+        let status = probe_helper(&udid, app).await;
+        notifier.emit(UiEvent::ProbeComplete { udid, status });
+    })
+}
+
+async fn probe_helper(udid: &str, app: AppSource) -> ProbeStatus {
+    match probe_helper_inner(udid, app).await {
+        Ok(true) => ProbeStatus::Installed,
+        Ok(false) => ProbeStatus::NotInstalled,
+        Err(e) => ProbeStatus::Error(short_error(&e.to_string())),
+    }
+}
+
+async fn probe_helper_inner(udid: &str, app: AppSource) -> Result<bool, Error> {
+    let h = usbmux::connect(udid).await?;
+    // Short-circuit on sentinel: cheaper and avoids resolve failures when
+    // the chosen vector has already been overwritten by the helper itself.
+    let apps = installation_proxy::list_system_apps(&h).await?;
+    if apps.iter().any(|a| {
+        a.bundle_identifier
+            .as_deref()
+            .is_some_and(|id| HELPER_SENTINEL_BUNDLE_IDS.contains(&id))
+    }) {
+        return Ok(true);
+    }
+    let target = installation_proxy::resolve_target(&apps, app)?;
+    probe::probe_installed(&h, target).await
+}
+
+/// Trim an error message for the badge: single line, drop everything past
+/// the first colon's clause when it gets long. Keeps UI tidy without hiding
+/// the kind of failure.
+fn short_error(msg: &str) -> String {
+    let first_line = msg.lines().next().unwrap_or(msg).trim();
+    if first_line.len() > 80 {
+        format!("{}…", &first_line[..79])
+    } else {
+        first_line.to_owned()
+    }
+}
+
+/// Spawn a batch of `install_one` jobs bounded by `concurrency`. Emits
+/// `BatchStarted`, one `BatchItemDone` per device, then `BatchFinished`.
+pub fn spawn_batch_install(
+    handle: &tokio::runtime::Handle,
+    notifier: Notifier,
+    udids: Vec<String>,
+    app: Option<String>,
+    reinstall: bool,
+    reboot: bool,
+    concurrency: u8,
+) -> JoinHandle<()> {
+    let kind = if reinstall {
+        BatchKind::Reinstall
+    } else {
+        BatchKind::Install
+    };
+    let total = udids.len();
+    notifier.emit(UiEvent::BatchStarted { total });
+    let sem = Arc::new(Semaphore::new(concurrency.max(1) as usize));
+    handle.spawn(async move {
+        let mut joins: Vec<JoinHandle<()>> = Vec::with_capacity(total);
+        for udid in udids {
+            let notifier = notifier.clone();
+            let sem = Arc::clone(&sem);
+            let opts = InstallOptions {
+                app: app_source_for(app.as_deref()),
+                reboot,
+                reinstall,
+                helper: None,
+                helper_unverified: false,
+            };
+            joins.push(tokio::spawn(async move {
+                let _permit = match sem.acquire_owned().await {
+                    Ok(p) => p,
+                    Err(_) => return,
+                };
+                run_batch_install_one(&notifier, udid, opts, kind).await;
+            }));
+        }
+        for j in joins {
+            let _ = j.await;
+        }
+        notifier.emit(UiEvent::BatchFinished);
+    })
+}
+
+async fn run_batch_install_one(
+    notifier: &Notifier,
+    udid: String,
+    opts: InstallOptions,
+    kind: BatchKind,
+) {
+    let started = Instant::now();
+    // Per-device batch events are summarized; no per-line log forwarding
+    // so a 20-device run does not drown the UI.
+    let on_event = |_ev: InstallEvent| {};
+    let outcome = install::install_one(&udid, &opts, &on_event).await;
+    let elapsed = started.elapsed();
+    let (message, success) = match outcome {
+        Ok(PipelineOutcome::Installed) => ("Installed".to_string(), true),
+        Ok(PipelineOutcome::Skipped) => ("Skipped (helper already present)".to_string(), true),
+        Ok(PipelineOutcome::Unsupported) => ("Unsupported iOS build".to_string(), false),
+        Err(e) => (short_error(&e.to_string()), false),
+    };
+    notifier.emit(UiEvent::BatchItemDone(BatchResult {
+        udid,
+        kind,
+        message,
+        success,
+        elapsed,
+    }));
+}
+
+/// Spawn a batch of uninstall checks (same semantics as the single-device
+/// uninstall: probe + manual-step guidance).
+pub fn spawn_batch_uninstall(
+    handle: &tokio::runtime::Handle,
+    notifier: Notifier,
+    udids: Vec<String>,
+    concurrency: u8,
+) -> JoinHandle<()> {
+    let total = udids.len();
+    notifier.emit(UiEvent::BatchStarted { total });
+    let sem = Arc::new(Semaphore::new(concurrency.max(1) as usize));
+    handle.spawn(async move {
+        let mut joins: Vec<JoinHandle<()>> = Vec::with_capacity(total);
+        for udid in udids {
+            let notifier = notifier.clone();
+            let sem = Arc::clone(&sem);
+            joins.push(tokio::spawn(async move {
+                let _permit = match sem.acquire_owned().await {
+                    Ok(p) => p,
+                    Err(_) => return,
+                };
+                run_batch_uninstall_one(&notifier, udid).await;
+            }));
+        }
+        for j in joins {
+            let _ = j.await;
+        }
+        notifier.emit(UiEvent::BatchFinished);
+    })
+}
+
+async fn run_batch_uninstall_one(notifier: &Notifier, udid: String) {
+    let started = Instant::now();
+    let outcome: Result<(bool, &'static str), Error> = async {
+        let h = usbmux::connect(&udid).await?;
+        let apps = installation_proxy::list_system_apps(&h).await?;
+        let present = apps.iter().any(|a| {
+            a.bundle_identifier
+                .as_deref()
+                .is_some_and(|id| HELPER_SENTINEL_BUNDLE_IDS.contains(&id))
+        });
+        if present {
+            Ok((false, "Still present (follow manual steps)"))
+        } else {
+            Ok((true, "Absent (no helper detected)"))
+        }
+    }
+    .await;
+    let elapsed = started.elapsed();
+    let (message, success) = match outcome {
+        Ok((ok, msg)) => (msg.to_string(), ok),
+        Err(e) => (short_error(&e.to_string()), false),
+    };
+    notifier.emit(UiEvent::BatchItemDone(BatchResult {
+        udid,
+        kind: BatchKind::Uninstall,
+        message,
+        success,
+        elapsed,
+    }));
 }
 
 /// Run the full Doctor suite on the Tokio runtime and emit a single

@@ -18,7 +18,7 @@ use crate::device_panel;
 use crate::doctor_panel;
 use crate::fonts;
 use crate::settings::{self, GuiSettings, CONCURRENCY_MAX, CONCURRENCY_MIN};
-use crate::state::{AppState, RunState, UiEvent};
+use crate::state::{AppState, BatchKind, RunState, UiEvent};
 use crate::workers::{self, JobGate, Notifier};
 
 /// Which right-pane tab is active.
@@ -131,6 +131,10 @@ impl App {
     }
 
     fn handle_action(&mut self, pressed: ActionPressed) {
+        if let Some(kind) = pressed.batch {
+            self.start_batch(kind);
+            return;
+        }
         let Some(udid) = self.state.selected.clone() else {
             return;
         };
@@ -141,6 +145,56 @@ impl App {
         } else if pressed.uninstall {
             self.start_uninstall(udid);
         }
+    }
+
+    fn start_batch(&mut self, kind: BatchKind) {
+        if self.state.batch_running || matches!(self.state.run, RunState::Running) {
+            return;
+        }
+        let udids: Vec<String> = self.state.checked.iter().cloned().collect();
+        if udids.len() < 2 {
+            return;
+        }
+        let app = Some(self.settings.app.clone()).filter(|s| !s.trim().is_empty());
+        let reboot = self.settings.reboot;
+        let concurrency = self.settings.concurrency;
+        match kind {
+            BatchKind::Install => workers::spawn_batch_install(
+                &self.rt_handle,
+                self.notifier.clone(),
+                udids,
+                app,
+                self.settings.reinstall_default,
+                reboot,
+                concurrency,
+            ),
+            BatchKind::Reinstall => workers::spawn_batch_install(
+                &self.rt_handle,
+                self.notifier.clone(),
+                udids,
+                app,
+                true,
+                reboot,
+                concurrency,
+            ),
+            BatchKind::Uninstall => workers::spawn_batch_uninstall(
+                &self.rt_handle,
+                self.notifier.clone(),
+                udids,
+                concurrency,
+            ),
+        };
+    }
+
+    /// Kick a helper probe for `udid` if the cached entry is stale or missing.
+    fn maybe_probe(&mut self, udid: &str) {
+        if !self.state.needs_probe(udid) {
+            return;
+        }
+        let app = workers::app_source_for(
+            Some(self.settings.app.as_str()).filter(|s| !s.trim().is_empty()),
+        );
+        workers::spawn_probe(&self.rt_handle, self.notifier.clone(), udid.to_owned(), app);
     }
 
     fn render_bottom_bar(&mut self, ui: &mut egui::Ui) {
@@ -240,12 +294,33 @@ impl eframe::App for App {
             .resizable(false)
             .exact_width(SIDE_PANEL_WIDTH)
             .show(ctx, |ui| {
-                let action =
-                    device_panel::show(ui, &self.state.devices, self.state.selected.as_deref());
+                let action = device_panel::show(
+                    ui,
+                    &self.state.devices,
+                    self.state.selected.as_deref(),
+                    &self.state.checked,
+                    &self.state.probe_status,
+                );
                 if let Some(udid) = action.selected {
-                    self.state.selected = Some(udid);
-                    self.state.log.clear();
-                    self.state.run = RunState::Idle;
+                    let changed = self.state.selected.as_deref() != Some(udid.as_str());
+                    self.state.selected = Some(udid.clone());
+                    if changed {
+                        self.state.log.clear();
+                        self.state.run = RunState::Idle;
+                    }
+                    self.maybe_probe(&udid);
+                }
+                if let Some(udid) = action.toggled {
+                    self.state.toggle_checked(&udid);
+                }
+                if action.select_all {
+                    self.state.check_all();
+                }
+                if action.select_none {
+                    self.state.uncheck_all();
+                }
+                if action.invert {
+                    self.state.invert_checked();
                 }
                 if action.refresh_now {
                     workers::trigger_refresh(&self.rt_handle, self.notifier.clone());

@@ -154,10 +154,12 @@ where
     let mut summary = WatchSummary::default();
     let mut ticker = tokio::time::interval(POLL_INTERVAL);
 
+    let ctrl_c = tokio::signal::ctrl_c();
+    tokio::pin!(ctrl_c);
     loop {
         tokio::select! {
             biased;
-            _ = tokio::signal::ctrl_c() => break,
+            _ = &mut ctrl_c => break,
             _ = ticker.tick() => {}
         }
         match usbmux::list().await {
@@ -253,6 +255,10 @@ where
     let Ok(_permit) = shared.permits.acquire().await else {
         return TaskResult::Cancelled;
     };
+    // Queued installs must not start new work once shutdown was requested.
+    if *shutdown.borrow() {
+        return TaskResult::Cancelled;
+    }
     let outcome = match (shared.install_fn)(udid.clone()).await {
         Ok(o) => o,
         Err(e) => InstallOutcome::Failed(e.to_string()),

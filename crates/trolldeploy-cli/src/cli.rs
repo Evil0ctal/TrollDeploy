@@ -28,6 +28,8 @@ pub enum Command {
     Install(InstallArgs),
     /// Watch for device connections and install the helper on arrival.
     Watch(WatchArgs),
+    /// Guide removal of the `TrollStore` helper from one or more devices.
+    Uninstall(UninstallArgs),
     /// Diagnose the local environment and attached devices.
     Doctor,
     /// Print shell completions to stdout.
@@ -109,6 +111,37 @@ pub struct InstallArgs {
     /// Do not reboot the device after a successful install.
     #[arg(long)]
     pub no_reboot: bool,
+}
+
+/// Arguments for `trolldeploy uninstall`.
+///
+/// Exactly one of `--udid`, `--all`, or `--config` selects the device source,
+/// mirroring [`InstallArgs`]. This subcommand cannot remove the helper
+/// on-device by itself (see the `uninstall` module docs); it probes for the
+/// helper and prints manual recovery steps when found.
+#[derive(Debug, Parser)]
+#[command(group(
+    ArgGroup::new("uninstall_source")
+        .required(true)
+        .multiple(false)
+        .args(["udid", "all", "config"])
+))]
+pub struct UninstallArgs {
+    /// UDID of a device to check/uninstall on. Repeatable.
+    #[arg(long, action = ArgAction::Append)]
+    pub udid: Vec<String>,
+
+    /// Target every USB device reported by usbmuxd. Wi-Fi devices are skipped.
+    #[arg(long)]
+    pub all: bool,
+
+    /// Path to a fleet TOML listing devices to check.
+    #[arg(long)]
+    pub config: Option<PathBuf>,
+
+    /// Maximum number of devices to check at once. Must be in `1..=8`.
+    #[arg(long)]
+    pub concurrency: Option<u8>,
 }
 
 /// Arguments for `trolldeploy watch`.

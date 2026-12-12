@@ -22,7 +22,7 @@ pub enum ConnectionType {
 }
 
 /// A device reported by usbmuxd.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct DeviceInfo {
     pub udid: String,
     pub connection_type: ConnectionType,

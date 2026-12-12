@@ -22,15 +22,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tokio::task::JoinSet;
-use trolldeploy_core::backup::bundle::Backup;
 use trolldeploy_core::config::fleet::{self, FleetConfig};
 use trolldeploy_core::error::{Error, Result};
-use trolldeploy_core::helper::probe;
+use trolldeploy_core::install::{self, InstallEvent, InstallOptions, PipelineOutcome};
 use trolldeploy_core::telemetry::events::{classify_error, Emitter, Event, SummaryCounts};
-use trolldeploy_core::transport::installation_proxy::{self, is_blocked, AppSource};
-use trolldeploy_core::transport::lockdown::PairState;
-use trolldeploy_core::transport::usbmux::{ConnectionType, DeviceHandle};
-use trolldeploy_core::transport::{backup2, diagnostics, lockdown, usbmux};
+use trolldeploy_core::transport::installation_proxy::{is_blocked, AppSource};
+use trolldeploy_core::transport::usbmux::{self, ConnectionType};
 use trolldeploy_core::watch::InstallOutcome;
 
 use crate::cli::InstallArgs;
@@ -569,124 +566,112 @@ fn short_udid(udid: &str) -> String {
 }
 
 /// Single install attempt — no retry; `install_one` wraps the retry loop.
+///
+/// Thin wrapper around [`trolldeploy_core::install::install_one`] that
+/// translates the shared semantic events into the CLI's NDJSON + stderr
+/// presentation. The per-device sequence itself lives in the core crate so
+/// the GUI can share it verbatim.
 async fn try_install(pd: &PerDevice, batch_mode: bool, ctx: &Ctx) -> Result<DeviceOutcome> {
     let udid = pd.udid.as_str();
-    let em = ctx.emitter.as_ref();
-    let handle: DeviceHandle = usbmux::connect(udid).await?;
-
-    match lockdown::pair_state(&handle).await? {
-        PairState::Paired => em.emit(udid, Event::PairCheck { status: "paired" }),
-        PairState::Unpaired => {
-            em.emit(udid, Event::PairCheck { status: "unpaired" });
-            return Err(Error::Unpaired {
-                udid: udid.to_string(),
-            });
-        }
-    }
-
-    let values = lockdown::device_values(&handle).await?;
-    if let Err(e) = lockdown::is_supported(&values) {
-        // Unsupported is its own terminal outcome, not a retryable error.
-        em.emit(
-            udid,
-            Event::Failed {
-                error: &e.to_string(),
-                classified: "unsupported",
-            },
-        );
-        log_plain(ctx, batch_mode, udid, &format!("{e}"));
-        return Ok(DeviceOutcome::Unsupported);
-    }
-
-    match lockdown::find_my_enabled(&handle).await {
-        Ok(Some(true)) => return Err(Error::FindMyEnabled),
-        Ok(Some(false)) => {}
-        Ok(None) | Err(_) => {
-            tracing::warn!("[{}] Find My status unknown; proceeding", short_udid(udid));
-        }
-    }
-
-    let apps = installation_proxy::list_system_apps(&handle).await?;
-    let app = installation_proxy::resolve_target(&apps, pd.app.clone())?;
-    let via = match pd.app {
-        AppSource::Explicit(_) => "explicit",
-        AppSource::DefaultWithFallback => "default",
+    let opts = InstallOptions {
+        app: pd.app.clone(),
+        reboot: pd.reboot,
+        reinstall: pd.reinstall,
+        helper: pd.helper.clone(),
+        helper_unverified: pd.helper_unverified,
     };
-    em.emit(
+
+    let sink = InstallSink {
         udid,
-        Event::AppResolved {
-            app: &app.bundle_name,
-            via,
-        },
-    );
+        batch_mode,
+        ctx,
+    };
+    let on_event = |ev: InstallEvent| sink.handle(ev);
 
-    match probe::probe_installed(&handle, app).await {
-        Ok(true) if !pd.reinstall => {
-            em.emit(
-                udid,
-                Event::ProbeResult {
-                    already_installed: true,
+    match install::install_one(udid, &opts, &on_event).await? {
+        PipelineOutcome::Installed => Ok(DeviceOutcome::Installed),
+        PipelineOutcome::Skipped => Ok(DeviceOutcome::Skipped),
+        PipelineOutcome::Unsupported => Ok(DeviceOutcome::Unsupported),
+    }
+}
+
+/// Adapter that maps semantic [`InstallEvent`]s onto the CLI's NDJSON
+/// emitter and plain-text stderr logging.
+struct InstallSink<'a> {
+    udid: &'a str,
+    batch_mode: bool,
+    ctx: &'a Ctx,
+}
+
+impl InstallSink<'_> {
+    fn handle(&self, ev: InstallEvent) {
+        let em = self.ctx.emitter.as_ref();
+        match ev {
+            InstallEvent::PairCheck { paired } => em.emit(
+                self.udid,
+                Event::PairCheck {
+                    status: if paired { "paired" } else { "unpaired" },
                 },
-            );
-            em.emit(
-                udid,
-                Event::SkippedAlreadyInstalled {
-                    app: &app.bundle_name,
+            ),
+            InstallEvent::AppResolved { bundle_name, via } => em.emit(
+                self.udid,
+                Event::AppResolved {
+                    app: &bundle_name,
+                    via,
                 },
-            );
-            log_plain(
-                ctx,
-                batch_mode,
-                udid,
-                "skipped: helper already installed (use --reinstall to override)",
-            );
-            return Ok(DeviceOutcome::Skipped);
-        }
-        Ok(true) => {
-            em.emit(
-                udid,
-                Event::ProbeResult {
-                    already_installed: true,
-                },
-            );
-            log_plain(
-                ctx,
-                batch_mode,
-                udid,
-                "probe: already installed; proceeding under --reinstall",
-            );
-        }
-        Ok(false) => em.emit(
-            udid,
-            Event::ProbeResult {
-                already_installed: false,
-            },
-        ),
-        Err(e) => {
-            // Fail-open per §7.2a — a probe that fails leaves the pipeline
-            // unblocked rather than aborting a possibly-fixable install.
-            log_plain(
-                ctx,
-                batch_mode,
-                udid,
-                &format!("probe failed, proceeding: {e}"),
-            );
+            ),
+            InstallEvent::ProbeResult { already_installed } => {
+                em.emit(self.udid, Event::ProbeResult { already_installed });
+                if already_installed {
+                    // Only reached when --reinstall is set; the skipped
+                    // branch below never fires in that case.
+                    log_plain(
+                        self.ctx,
+                        self.batch_mode,
+                        self.udid,
+                        "probe: already installed; proceeding under --reinstall",
+                    );
+                }
+            }
+            InstallEvent::ProbeFailed { message } => {
+                // Fail-open per Design §7.2a.
+                log_plain(
+                    self.ctx,
+                    self.batch_mode,
+                    self.udid,
+                    &format!("probe failed, proceeding: {message}"),
+                );
+            }
+            InstallEvent::SkippedAlreadyInstalled { bundle_name } => {
+                em.emit(
+                    self.udid,
+                    Event::SkippedAlreadyInstalled { app: &bundle_name },
+                );
+                log_plain(
+                    self.ctx,
+                    self.batch_mode,
+                    self.udid,
+                    "skipped: helper already installed (use --reinstall to override)",
+                );
+            }
+            InstallEvent::Unsupported { message } => {
+                em.emit(
+                    self.udid,
+                    Event::Failed {
+                        error: &message,
+                        classified: "unsupported",
+                    },
+                );
+                log_plain(self.ctx, self.batch_mode, self.udid, &message);
+            }
+            InstallEvent::RestoreStart => em.emit(self.udid, Event::RestoreStart),
+            InstallEvent::RestoreComplete => em.emit(self.udid, Event::RestoreComplete),
+            InstallEvent::Rebooting => {
+                // No NDJSON event for the reboot hop today; keep the CLI
+                // output surface stable.
+            }
         }
     }
-
-    let helper =
-        trolldeploy_core::helper::resolve(pd.helper.as_deref(), pd.helper_unverified).await?;
-
-    let backup = Backup::trollstore_helper(&helper.0, &app.bundle_name, &app.container_uuid);
-    em.emit(udid, Event::RestoreStart);
-    backup2::restore_sparse(&handle, &backup).await?;
-    em.emit(udid, Event::RestoreComplete);
-
-    if pd.reboot {
-        diagnostics::restart(&handle).await?;
-    }
-
-    Ok(DeviceOutcome::Installed)
 }
 
 /// Emit a plain stderr line (suppressed in JSON mode), prefixed with the

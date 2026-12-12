@@ -4,6 +4,7 @@ pub mod backup;
 pub mod config;
 pub mod error;
 pub mod helper;
+pub mod install;
 pub mod telemetry;
 pub mod transport;
 pub mod udid;

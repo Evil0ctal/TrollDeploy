@@ -35,6 +35,11 @@ fn emit_pair_check_shape() {
     let buf = SharedBuf::default();
     let em = Emitter::into_writer(buf.clone());
     em.emit(UDID, Event::PairCheck { status: "paired" });
+    let raw = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+    assert!(
+        raw.starts_with("{\"schema_version\":1,"),
+        "schema_version must be first field; got: {raw}"
+    );
     let v = &buf.lines()[0];
     assert_eq!(v["schema_version"], 1);
     assert_eq!(v["event"], "pair_check");

@@ -15,7 +15,10 @@ use tracing_subscriber::EnvFilter;
 /// Currently infallible; the `Result` is kept for forward compatibility.
 pub fn init(json: bool) -> anyhow::Result<()> {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    let builder = tracing_subscriber::fmt().with_env_filter(filter);
+    // Diagnostics go to stderr so stdout stays the machine-readable --json contract.
+    let builder = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr);
     let installed = if json {
         builder.json().try_init()
     } else {

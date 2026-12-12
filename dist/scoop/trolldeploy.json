@@ -1,0 +1,25 @@
+{
+    "version": "0.1.0",
+    "description": "Batch-deploy IPA files to iOS devices through the TrollStore helper",
+    "homepage": "https://github.com/Evil0ctal/TrollDeploy",
+    "license": "MIT",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/Evil0ctal/TrollDeploy/releases/download/v0.1.0/trolldeploy-v0.1.0-x86_64-pc-windows-msvc.zip",
+            "hash": "PLACEHOLDER"
+        }
+    },
+    "$comment": "hash is a PLACEHOLDER; replace with the real SHA256 of the release zip before publishing to a bucket.",
+    "bin": "trolldeploy.exe",
+    "checkver": {
+        "url": "https://github.com/Evil0ctal/TrollDeploy/releases",
+        "regex": "/releases/tag/v([\\d.]+)"
+    },
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/Evil0ctal/TrollDeploy/releases/download/v$version/trolldeploy-v$version-x86_64-pc-windows-msvc.zip"
+            }
+        }
+    }
+}

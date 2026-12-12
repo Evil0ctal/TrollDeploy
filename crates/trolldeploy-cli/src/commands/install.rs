@@ -598,6 +598,14 @@ async fn try_install(pd: &PerDevice, batch_mode: bool, ctx: &Ctx) -> Result<Devi
         return Ok(DeviceOutcome::Unsupported);
     }
 
+    match lockdown::find_my_enabled(&handle).await {
+        Ok(Some(true)) => return Err(Error::FindMyEnabled),
+        Ok(Some(false)) => {}
+        Ok(None) | Err(_) => {
+            tracing::warn!("[{}] Find My status unknown; proceeding", short_udid(udid));
+        }
+    }
+
     let apps = installation_proxy::list_system_apps(&handle).await?;
     let app = installation_proxy::resolve_target(&apps, pd.app.clone())?;
     let via = match pd.app {

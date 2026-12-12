@@ -88,6 +88,51 @@ pub async fn device_values(h: &DeviceHandle) -> Result<DeviceValues> {
     })
 }
 
+/// Lockdown domain holding the Find My iPhone state.
+const FMIP_DOMAIN: &str = "com.apple.fmip";
+/// Key in [`FMIP_DOMAIN`] that is true while Find My is enabled.
+const FMIP_KEY_IS_ASSOCIATED: &str = "IsAssociated";
+
+/// Interpret the `IsAssociated` value; anything but a boolean is unknown.
+#[must_use]
+pub fn parse_is_associated(v: &plist::Value) -> Option<bool> {
+    v.as_boolean()
+}
+
+/// Whether Find My is enabled on the device (`None` = cannot tell).
+///
+/// The `com.apple.fmip` domain is session-gated, so this needs a pair
+/// record and a lockdown session. The key is unverified on hardware; an
+/// unreadable value yields `Ok(None)` rather than an error.
+///
+/// # Errors
+/// [`Error::Lockdown`] if the pair record cannot be read or lockdownd cannot
+/// be reached.
+pub async fn find_my_enabled(h: &DeviceHandle) -> Result<Option<bool>> {
+    let provider = h.provider();
+    let record = provider
+        .get_pairing_file()
+        .await
+        .map_err(|e| lockdown_err("cannot read pair record", &e))?;
+    let mut client = LockdownClient::connect(provider)
+        .await
+        .map_err(|e| lockdown_err("cannot connect to lockdownd", &e))?;
+    if let Err(e) = client.start_session(&record).await {
+        tracing::debug!("find my: cannot start lockdown session: {e}");
+        return Ok(None);
+    }
+    match client
+        .get_value(Some(FMIP_KEY_IS_ASSOCIATED), Some(FMIP_DOMAIN))
+        .await
+    {
+        Ok(v) => Ok(parse_is_associated(&v)),
+        Err(e) => {
+            tracing::debug!("find my: GetValue {FMIP_DOMAIN}/{FMIP_KEY_IS_ASSOCIATED}: {e}");
+            Ok(None)
+        }
+    }
+}
+
 /// Map a lockdown `DeviceClass` to the OS name used in messages.
 #[must_use]
 pub(crate) fn device_class_to_os_name(device_class: &str) -> &'static str {

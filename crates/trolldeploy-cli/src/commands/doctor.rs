@@ -191,7 +191,6 @@ async fn check_devices(devices: &[DeviceInfo]) -> CheckRecord {
         ok &= pass;
         lines.push(format!("{}: {line}", d.udid));
     }
-    lines.push("FindMy status not inspected; check manually".to_owned());
     let status = if ok {
         CheckStatus::Pass
     } else {
@@ -217,7 +216,26 @@ async fn check_one_device(udid: &str) -> (bool, String) {
     }
     match lockdown::device_values(&handle).await {
         Ok(v) => match lockdown::is_supported(&v) {
-            Ok(()) => (true, format!("pass: iOS {}", v.product_version)),
+            Ok(()) => match lockdown::find_my_enabled(&handle).await {
+                Ok(Some(false)) => (
+                    true,
+                    format!("pass: iOS {}; Find My off", v.product_version),
+                ),
+                Ok(Some(true)) => (
+                    false,
+                    format!(
+                        "fail: iOS {}; Find My ON, disable it before install",
+                        v.product_version
+                    ),
+                ),
+                Ok(None) | Err(_) => (
+                    true,
+                    format!(
+                        "pass: iOS {}; Find My status unknown, check manually",
+                        v.product_version
+                    ),
+                ),
+            },
             Err(e) => (false, format!("fail: {e}")),
         },
         Err(e) => (false, format!("fail: device values: {e}")),

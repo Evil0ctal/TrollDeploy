@@ -4,7 +4,7 @@
 
 A maintained, Rust-native successor to TrollRestore, with batch installation.
 
-> **Status:** in development. There is no release yet, and the desktop GUI is not shipped.
+> **Status:** in development. Tagged releases ship the CLI only; the desktop GUI is not shipped.
 
 ## What is TrollDeploy
 
@@ -28,7 +28,18 @@ Host requirements: Windows needs Apple Mobile Device Service (from iTunes or the
 
 ## Install
 
-No release is published yet. Once available, binaries and SHA-256 sums will be on the project's GitHub releases page. Until then, build from source (Rust 1.85, pinned by `rust-toolchain.toml`):
+Prebuilt binaries and SHA-256 sums are attached to each tagged release on the project's GitHub releases page. Archives are named `trolldeploy-vX.Y.Z-<target>.tar.gz` (`.zip` on Windows), for example `trolldeploy-v0.1.0-aarch64-apple-darwin.tar.gz`. Targets: `x86_64-pc-windows-msvc`, `x86_64-apple-darwin`, `aarch64-apple-darwin`, `x86_64-unknown-linux-gnu`.
+
+Releases are unsigned in v1. On macOS, a browser download is quarantined by Gatekeeper; clear it after extracting:
+
+```sh
+tar -xzf trolldeploy-v0.1.0-aarch64-apple-darwin.tar.gz
+xattr -dr com.apple.quarantine trolldeploy-v0.1.0-aarch64-apple-darwin/trolldeploy
+```
+
+On Windows, SmartScreen may warn about the unsigned `trolldeploy.exe`; choose "More info" then "Run anyway".
+
+To build from source instead (Rust 1.85, pinned by `rust-toolchain.toml`):
 
 ```sh
 cargo build --release

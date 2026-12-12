@@ -11,12 +11,23 @@ use std::time::Duration;
 use eframe::egui;
 use tokio::sync::mpsc::UnboundedReceiver;
 
+use trolldeploy_core::transport::installation_proxy::FALLBACK_CHAIN;
+
 use crate::action_panel::{self, ActionPressed};
 use crate::device_panel;
+use crate::doctor_panel;
 use crate::fonts;
 use crate::settings::{self, GuiSettings, CONCURRENCY_MAX, CONCURRENCY_MIN};
 use crate::state::{AppState, RunState, UiEvent};
 use crate::workers::{self, JobGate, Notifier};
+
+/// Which right-pane tab is active.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum CentralTab {
+    #[default]
+    Actions,
+    Doctor,
+}
 
 const POLL_INTERVAL_MS: u64 = 2000;
 /// Repaint cadence while a job is running; the push model already wakes
@@ -34,6 +45,7 @@ pub struct App {
     state: AppState,
     settings: GuiSettings,
     settings_open: bool,
+    central_tab: CentralTab,
     /// UDIDs whose lockdownd detail we have already requested in this
     /// session; keeps us from spamming lockdownd every 2-second poll.
     probed_udids: std::collections::HashSet<String>,
@@ -59,6 +71,7 @@ impl App {
             state: AppState::default(),
             settings: settings::load(),
             settings_open: false,
+            central_tab: CentralTab::default(),
             probed_udids: std::collections::HashSet::new(),
         }
     }
@@ -161,11 +174,31 @@ impl App {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.label("Install vector app:");
-                    ui.text_edit_singleline(&mut self.settings.app);
+                    let current = if self.settings.app.trim().is_empty() {
+                        "Default (fallback chain)".to_string()
+                    } else {
+                        self.settings.app.clone()
+                    };
+                    egui::ComboBox::from_id_salt("settings-app-picker")
+                        .selected_text(current)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut self.settings.app,
+                                String::new(),
+                                "Default (fallback chain)",
+                            );
+                            for candidate in FALLBACK_CHAIN {
+                                ui.selectable_value(
+                                    &mut self.settings.app,
+                                    (*candidate).to_owned(),
+                                    *candidate,
+                                );
+                            }
+                        });
                 });
                 ui.label(
                     egui::RichText::new(
-                        "Leave empty to use the built-in fallback chain (Tips, GarageBand, …).",
+                        "Default walks the built-in fallback chain (Tips, GarageBand, …).",
                     )
                     .weak()
                     .small(),
@@ -226,9 +259,25 @@ impl eframe::App for App {
             self.render_bottom_bar(ui);
         });
 
-        egui::CentralPanel::default().show(ctx, |ui| {
-            let pressed = action_panel::show(ui, &self.state);
-            self.handle_action(pressed);
+        egui::TopBottomPanel::top("central-tabs").show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.central_tab, CentralTab::Actions, "Actions / 操作");
+                ui.selectable_value(&mut self.central_tab, CentralTab::Doctor, "Doctor / 自检");
+            });
+        });
+
+        egui::CentralPanel::default().show(ctx, |ui| match self.central_tab {
+            CentralTab::Actions => {
+                let pressed = action_panel::show(ui, &self.state);
+                self.handle_action(pressed);
+            }
+            CentralTab::Doctor => {
+                let pressed =
+                    doctor_panel::show(ui, self.state.doctor_running, &self.state.doctor_results);
+                if pressed.run && !self.state.doctor_running {
+                    workers::spawn_doctor(&self.rt_handle, self.notifier.clone());
+                }
+            }
         });
 
         self.render_settings_modal(ctx);

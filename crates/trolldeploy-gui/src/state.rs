@@ -8,6 +8,7 @@
 
 use std::time::{Duration, Instant};
 
+use trolldeploy_core::doctor::CheckRecord;
 use trolldeploy_core::transport::usbmux::{ConnectionType, DeviceInfo};
 
 /// Per-run status of the right pane's install/uninstall flow.
@@ -86,6 +87,10 @@ pub enum UiEvent {
         result: Result<String, String>,
         elapsed: Duration,
     },
+    /// Doctor run kicked off; UI should clear old results and show spinner.
+    DoctorStarted,
+    /// Doctor run finished with a full set of check records.
+    DoctorResults(Vec<CheckRecord>),
 }
 
 /// Upper bound on the log buffer per device, in lines.
@@ -112,6 +117,10 @@ pub struct AppState {
     pub run: RunState,
     /// UDID the current running job belongs to.
     pub running_for: Option<String>,
+    /// Whether a Doctor run is in flight.
+    pub doctor_running: bool,
+    /// Latest Doctor results, in the order `run_checks` emits them.
+    pub doctor_results: Vec<CheckRecord>,
 }
 
 impl AppState {
@@ -145,6 +154,14 @@ impl AppState {
                     self.run = RunState::Done { message, elapsed };
                     self.running_for = None;
                 }
+            }
+            UiEvent::DoctorStarted => {
+                self.doctor_running = true;
+                self.doctor_results.clear();
+            }
+            UiEvent::DoctorResults(records) => {
+                self.doctor_running = false;
+                self.doctor_results = records;
             }
         }
     }

@@ -16,6 +16,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 
+use trolldeploy_core::doctor;
 use trolldeploy_core::error::Error;
 use trolldeploy_core::helper::probe::HELPER_SENTINEL_BUNDLE_IDS;
 use trolldeploy_core::install::{self, InstallEvent, InstallOptions, PipelineOutcome};
@@ -270,6 +271,17 @@ pub fn spawn_uninstall_check(
             result,
             elapsed,
         });
+    })
+}
+
+/// Run the full Doctor suite on the Tokio runtime and emit a single
+/// [`UiEvent::DoctorResults`] when it completes. Emits
+/// [`UiEvent::DoctorStarted`] synchronously so the UI can show a spinner.
+pub fn spawn_doctor(handle: &tokio::runtime::Handle, notifier: Notifier) -> JoinHandle<()> {
+    notifier.emit(UiEvent::DoctorStarted);
+    handle.spawn(async move {
+        let records = doctor::run_checks().await;
+        notifier.emit(UiEvent::DoctorResults(records));
     })
 }
 

@@ -13,6 +13,7 @@
 mod action_panel;
 mod app;
 mod device_panel;
+mod doctor_panel;
 mod fonts;
 mod settings;
 mod state;

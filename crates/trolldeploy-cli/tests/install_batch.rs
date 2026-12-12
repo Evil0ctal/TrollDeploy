@@ -124,6 +124,12 @@ fn install_all_skips_wifi_devices_with_warning() {
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(2), "stderr: {stderr}");
+    assert!(
+        !stdout.contains("OK ") && !stdout.contains("installed"),
+        "no install should be attempted; stdout: {stdout}"
+    );
     assert!(
         stderr.contains("skipping Wi-Fi device 00008030-000A1B2C3D4E5F60"),
         "stderr: {stderr}"

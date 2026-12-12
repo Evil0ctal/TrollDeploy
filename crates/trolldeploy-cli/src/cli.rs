@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use clap::{ArgAction, Parser, Subcommand};
+use clap::{ArgAction, ArgGroup, Parser, Subcommand};
 
 /// `TrollDeploy`: a Rust-native successor to `TrollRestore`.
 #[derive(Debug, Parser)]
@@ -33,19 +33,52 @@ pub enum Command {
 }
 
 /// Arguments for `trolldeploy install`.
+///
+/// Exactly one of `--udid`, `--all`, or `--config` selects the device source;
+/// clap's `ArgGroup` enforces that at parse time.
+///
+/// The four `bool`s are independent CLI switches that clap derives from
+/// `#[arg]`; collapsing them into an enum would require giving up the derive
+/// macro and hand-rolling parsing, so the pedantic lint is allowed here.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Parser)]
+#[command(group(
+    ArgGroup::new("source")
+        .required(true)
+        .multiple(false)
+        .args(["udid", "all", "config"])
+))]
 pub struct InstallArgs {
     /// UDID of a device to install on. Repeatable.
     #[arg(long, action = ArgAction::Append)]
     pub udid: Vec<String>,
 
-    /// Path to a config file listing devices (Phase 3; not yet implemented).
+    /// Target every USB device reported by usbmuxd. Wi-Fi devices are skipped.
+    #[arg(long)]
+    pub all: bool,
+
+    /// Path to a fleet TOML listing devices and per-device overrides.
     #[arg(long)]
     pub config: Option<PathBuf>,
 
     /// Name of the removable system app to use as the install vector.
-    #[arg(long, default_value = "Tips")]
-    pub app: String,
+    ///
+    /// Unset means "walk the fallback chain"; any explicit value pins the
+    /// target to exactly that app and disables the fallback.
+    #[arg(long)]
+    pub app: Option<String>,
+
+    /// Maximum number of devices to install on at once. Must be in `1..=8`.
+    #[arg(long, default_value_t = 4)]
+    pub concurrency: u8,
+
+    /// Number of times to retry a device install after a transport failure.
+    #[arg(long, default_value_t = 2)]
+    pub retry_failed: u32,
+
+    /// Install even when the probe reports the helper is already present.
+    #[arg(long)]
+    pub reinstall: bool,
 
     /// Explicit path to the `TrollStore` persistence helper binary.
     #[arg(long)]
@@ -54,10 +87,6 @@ pub struct InstallArgs {
     /// Skip SHA-256 verification of an explicit `--helper` path.
     #[arg(long)]
     pub helper_unverified: bool,
-
-    /// Number of times to retry a failed install (Phase 3; currently unused).
-    #[arg(long, default_value_t = 2)]
-    pub retry_failed: u32,
 
     /// Do not reboot the device after a successful install.
     #[arg(long)]

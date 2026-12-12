@@ -4,14 +4,31 @@
 //! `trolldeploy install`: install the `TrollStore` persistence helper on one
 //! or more devices.
 //!
-//! Phase 1 handles devices sequentially; Phase 3 is expected to add
-//! concurrency and `--config`-driven fleets.
+//! Phase 2 flow:
+//! 1. Validate `--concurrency` (always 1..=8).
+//! 2. Resolve the device plan from exactly one source — `--udid`, `--all`
+//!    (every USB device from usbmuxd) or `--config` (a fleet TOML).
+//! 3. Drive the plan through a `tokio::task::JoinSet` whose depth equals the
+//!    effective concurrency, with one retry curve per device, SIGINT-aware
+//!    shutdown, and a probe-skip pre-flight.
+//!
+//! `install_one` owns its own retry loop: on `Error::Transport` with retries
+//! remaining, it sleeps `[500 ms, 1 s, 2 s]` and re-runs from the top. Every
+//! other error class (unpaired, blocked app, etc.) exits the loop immediately.
 
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use tokio::task::JoinSet;
 use trolldeploy_core::backup::bundle::Backup;
+use trolldeploy_core::config::fleet::{self, FleetConfig};
 use trolldeploy_core::error::{Error, Result};
+use trolldeploy_core::helper::probe;
+use trolldeploy_core::transport::installation_proxy::{self, AppSource};
 use trolldeploy_core::transport::lockdown::PairState;
-use trolldeploy_core::transport::usbmux::DeviceHandle;
-use trolldeploy_core::transport::{backup2, diagnostics, installation_proxy, lockdown, usbmux};
+use trolldeploy_core::transport::usbmux::{ConnectionType, DeviceHandle};
+use trolldeploy_core::transport::{backup2, diagnostics, lockdown, usbmux};
 
 use crate::cli::InstallArgs;
 
@@ -21,52 +38,346 @@ const EXIT_CONFIG_FATAL: i32 = 2;
 const EXIT_ALL_UNSUPPORTED: i32 = 3;
 /// Exit code: at least one device failed, but not all were unsupported.
 const EXIT_PARTIAL_FAILURE: i32 = 1;
-/// Exit code: every requested device installed successfully.
+/// Exit code: every requested device installed or was already present.
 const EXIT_SUCCESS: i32 = 0;
 
+/// Valid range for `--concurrency` / `defaults.concurrency`.
+const CONCURRENCY_MIN: u8 = 1;
+const CONCURRENCY_MAX: u8 = 8;
+
+/// Retry backoff, indexed by retries already used (clamped to the last).
+const RETRY_BACKOFF_MS: [u64; 3] = [500, 1000, 2000];
+
+/// Number of hex characters to prefix device log lines with in batch mode.
+const SHORT_UDID_LEN: usize = 7;
+
 /// Outcome of attempting a single device.
+#[derive(Debug, Clone, Copy)]
 enum DeviceOutcome {
+    /// Install completed (restore + optional reboot).
     Installed,
+    /// Device is outside the supported iOS build window.
     Unsupported,
+    /// Probe reported the helper is already present and `--reinstall` wasn't set.
+    Skipped,
+}
+
+/// One device's worth of work, fully resolved from CLI + config.
+#[derive(Debug, Clone)]
+struct PerDevice {
+    udid: String,
+    app: AppSource,
+    reboot: bool,
+    reinstall: bool,
+    retry_failed: u32,
+    helper: Option<PathBuf>,
+    helper_unverified: bool,
 }
 
 /// Run `trolldeploy install`. Returns the process exit code.
 pub async fn run(args: &InstallArgs) -> i32 {
-    if args.udid.is_empty() && args.config.is_none() {
-        eprintln!("error: install requires --udid (one or more) or --config");
-        return EXIT_CONFIG_FATAL;
-    }
-    if args.udid.is_empty() {
-        // --config-driven fleets are a Phase 3 feature; Phase 1 only
-        // handles a single device given directly on the command line.
-        eprintln!("error: --config is not yet implemented");
-        return EXIT_CONFIG_FATAL;
+    if let Err(code) = validate_concurrency(args.concurrency) {
+        return code;
     }
 
-    let total = args.udid.len();
-    let mut installed = 0usize;
-    let mut unsupported = 0usize;
-
-    for udid in &args.udid {
-        match install_one(udid, args).await {
-            Ok(DeviceOutcome::Installed) => installed += 1,
-            Ok(DeviceOutcome::Unsupported) => unsupported += 1,
-            Err(e) => eprintln!("error: {udid}: {e}"),
+    let (plan, concurrency) = match resolve_sources(args).await {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return EXIT_CONFIG_FATAL;
         }
+    };
+    if plan.is_empty() {
+        eprintln!("error: no devices selected for install");
+        return EXIT_CONFIG_FATAL;
     }
 
-    if unsupported == total {
-        EXIT_ALL_UNSUPPORTED
-    } else if installed == total {
-        EXIT_SUCCESS
+    run_batch(plan, concurrency).await
+}
+
+/// Validate that `n` is inside `1..=8`; otherwise print and return exit 2.
+fn validate_concurrency(n: u8) -> std::result::Result<(), i32> {
+    if (CONCURRENCY_MIN..=CONCURRENCY_MAX).contains(&n) {
+        Ok(())
     } else {
-        EXIT_PARTIAL_FAILURE
+        eprintln!("error: --concurrency must be in 1..=8, got {n}");
+        Err(EXIT_CONFIG_FATAL)
     }
 }
 
-/// Carry a single device through pairing, support, app-resolution, helper
-/// resolution, sparse restore and (optionally) reboot.
-async fn install_one(udid: &str, args: &InstallArgs) -> Result<DeviceOutcome> {
+/// Map the CLI `--app` option (absent vs. explicit) to an [`AppSource`].
+fn cli_app_source(app: Option<&str>) -> AppSource {
+    match app {
+        None => AppSource::DefaultWithFallback,
+        Some(name) => AppSource::Explicit(name.to_owned()),
+    }
+}
+
+/// Derive the effective device plan plus the batch's concurrency.
+///
+/// Exactly one of `args.udid`, `args.all`, `args.config` is set (clap enforces
+/// this), so the three branches are mutually exclusive.
+async fn resolve_sources(args: &InstallArgs) -> Result<(Vec<PerDevice>, u8)> {
+    if !args.udid.is_empty() {
+        let app = cli_app_source(args.app.as_deref());
+        let plan = args
+            .udid
+            .iter()
+            .map(|udid| PerDevice {
+                udid: udid.clone(),
+                app: app.clone(),
+                reboot: !args.no_reboot,
+                reinstall: args.reinstall,
+                retry_failed: args.retry_failed,
+                helper: args.helper.clone(),
+                helper_unverified: args.helper_unverified,
+            })
+            .collect();
+        return Ok((plan, args.concurrency));
+    }
+
+    if args.all {
+        let devices = usbmux::list().await?;
+        let app = cli_app_source(args.app.as_deref());
+        let mut plan = Vec::with_capacity(devices.len());
+        for d in devices {
+            match d.connection_type {
+                ConnectionType::Usb => plan.push(PerDevice {
+                    udid: d.udid,
+                    app: app.clone(),
+                    reboot: !args.no_reboot,
+                    reinstall: args.reinstall,
+                    retry_failed: args.retry_failed,
+                    helper: args.helper.clone(),
+                    helper_unverified: args.helper_unverified,
+                }),
+                ConnectionType::Wifi => {
+                    // TODO(Task 2.6): JSON mode should emit a `warning` event
+                    // via the Emitter instead of writing to stderr directly.
+                    eprintln!("warning: skipping Wi-Fi device {}", d.udid);
+                }
+            }
+        }
+        return Ok((plan, args.concurrency));
+    }
+
+    // --config branch (clap guarantees this is the remaining possibility).
+    let path = args
+        .config
+        .as_deref()
+        .expect("clap ArgGroup guarantees one of --udid/--all/--config is set");
+    let cfg = fleet::parse(path)?;
+    let concurrency = merged_concurrency(path, &cfg, args.concurrency)?;
+    let plan = plan_from_config(&cfg, args);
+    Ok((plan, concurrency))
+}
+
+/// Resolve the batch concurrency when driven by a fleet config.
+///
+/// Precedence: `defaults.concurrency` from the file overrides the CLI value
+/// when present. Both inputs are individually validated already, but we
+/// re-check the merged value defensively per the Phase 2 brief.
+fn merged_concurrency(
+    path: &std::path::Path,
+    cfg: &FleetConfig,
+    cli: u8,
+) -> std::result::Result<u8, Error> {
+    let merged = cfg.defaults.concurrency.unwrap_or(cli);
+    if (CONCURRENCY_MIN..=CONCURRENCY_MAX).contains(&merged) {
+        Ok(merged)
+    } else {
+        Err(Error::ConfigParse {
+            path: path.to_path_buf(),
+            reason: format!("--concurrency must be in 1..=8, got {merged}"),
+        })
+    }
+}
+
+/// Layer compile-time defaults ← `[defaults]` ← per-`[[devices]]` entry, then
+/// CLI overrides for fields the CLI exposes unambiguously.
+fn plan_from_config(cfg: &FleetConfig, args: &InstallArgs) -> Vec<PerDevice> {
+    let cli_app = args.app.as_deref();
+    let cli_force_no_reboot = args.no_reboot;
+    let retry_failed = cfg.defaults.retry_failed.unwrap_or(args.retry_failed);
+
+    cfg.devices
+        .iter()
+        .map(|d| {
+            // app precedence: CLI --app > device.app > defaults.app > fallback.
+            let app = if let Some(name) = cli_app {
+                AppSource::Explicit(name.to_owned())
+            } else if let Some(name) = d.app.as_deref() {
+                AppSource::Explicit(name.to_owned())
+            } else if let Some(name) = cfg.defaults.app.as_deref() {
+                AppSource::Explicit(name.to_owned())
+            } else {
+                AppSource::DefaultWithFallback
+            };
+
+            // reboot precedence: --no-reboot forces false; else device.reboot;
+            // else defaults.reboot; else true.
+            let reboot = if cli_force_no_reboot {
+                false
+            } else {
+                d.reboot.or(cfg.defaults.reboot).unwrap_or(true)
+            };
+
+            PerDevice {
+                udid: d.udid.clone(),
+                app,
+                reboot,
+                reinstall: args.reinstall,
+                retry_failed,
+                helper: args.helper.clone(),
+                helper_unverified: args.helper_unverified,
+            }
+        })
+        .collect()
+}
+
+/// Drive the plan through a bounded pool of concurrent installs.
+///
+/// SIGINT stops refilling the pool; in-flight tasks are allowed to finish.
+/// Exit code is derived from the final counters.
+async fn run_batch(plan: Vec<PerDevice>, concurrency: u8) -> i32 {
+    let total = plan.len();
+    let batch_mode = total > 1;
+    let mut queue: VecDeque<PerDevice> = plan.into();
+    let mut set: JoinSet<(String, Result<DeviceOutcome>)> = JoinSet::new();
+
+    let mut shutdown = false;
+    let mut installed: usize = 0;
+    let mut skipped: usize = 0;
+    let mut failed: usize = 0;
+    let mut unsupported: usize = 0;
+
+    let concurrency_usize = usize::from(concurrency);
+    loop {
+        // Top up the pool whenever we have capacity and are not shutting down.
+        while !shutdown && !queue.is_empty() && set.len() < concurrency_usize {
+            let Some(pd) = queue.pop_front() else {
+                break;
+            };
+            spawn_one(&mut set, pd, batch_mode);
+        }
+        if set.is_empty() {
+            break;
+        }
+
+        tokio::select! {
+            biased;
+            res = set.join_next() => {
+                // We only entered the select with `!set.is_empty()`, so `res`
+                // is always `Some(...)` here.
+                let Some(joined) = res else { break; };
+                match joined {
+                    Ok((udid, Ok(DeviceOutcome::Installed))) => {
+                        installed += 1;
+                        println!("OK {udid}");
+                    }
+                    Ok((udid, Ok(DeviceOutcome::Skipped))) => {
+                        skipped += 1;
+                        println!("SKIP {udid}");
+                    }
+                    Ok((_udid, Ok(DeviceOutcome::Unsupported))) => {
+                        unsupported += 1;
+                    }
+                    Ok((udid, Err(e))) => {
+                        failed += 1;
+                        eprintln!("error: {udid}: {e}");
+                    }
+                    Err(e) => {
+                        failed += 1;
+                        eprintln!("error: install task panicked or was cancelled: {e}");
+                    }
+                }
+            }
+            _ = tokio::signal::ctrl_c(), if !shutdown => {
+                shutdown = true;
+                let remaining = queue.len();
+                queue.clear();
+                eprintln!(
+                    "received SIGINT; stopped spawning ({remaining} queued dropped), \
+                     waiting for in-flight installs to finish"
+                );
+            }
+        }
+    }
+
+    if batch_mode {
+        eprintln!(
+            "summary: {installed} installed, {skipped} skipped, {failed} failed, \
+             {unsupported} unsupported"
+        );
+    }
+
+    classify_exit(installed, skipped, failed, unsupported, total)
+}
+
+/// Spawn one device's install onto the `JoinSet`.
+fn spawn_one(set: &mut JoinSet<(String, Result<DeviceOutcome>)>, pd: PerDevice, batch_mode: bool) {
+    set.spawn(async move {
+        let udid = pd.udid.clone();
+        let outcome = install_one(pd, batch_mode).await;
+        (udid, outcome)
+    });
+}
+
+/// Translate final counters into a process exit code.
+fn classify_exit(
+    installed: usize,
+    skipped: usize,
+    failed: usize,
+    unsupported: usize,
+    total: usize,
+) -> i32 {
+    if total == 0 {
+        // Defensive — `run` already short-circuits on an empty plan.
+        return EXIT_CONFIG_FATAL;
+    }
+    if unsupported == total {
+        return EXIT_ALL_UNSUPPORTED;
+    }
+    if failed == 0 && unsupported == 0 && installed + skipped == total {
+        return EXIT_SUCCESS;
+    }
+    EXIT_PARTIAL_FAILURE
+}
+
+/// Carry one device through the install pipeline, including its own
+/// transport-retry curve. See module docs for the retry contract.
+async fn install_one(pd: PerDevice, batch_mode: bool) -> Result<DeviceOutcome> {
+    let mut attempts_used: u32 = 0;
+    loop {
+        match try_install(&pd, batch_mode).await {
+            Ok(outcome) => return Ok(outcome),
+            Err(Error::Transport(msg)) if attempts_used < pd.retry_failed => {
+                let idx = usize::try_from(attempts_used).unwrap_or(RETRY_BACKOFF_MS.len() - 1);
+                let backoff = RETRY_BACKOFF_MS[idx.min(RETRY_BACKOFF_MS.len() - 1)];
+                if batch_mode {
+                    eprintln!(
+                        "[{}] retry: transport error ({msg}); retrying in {backoff}ms",
+                        short_udid(&pd.udid)
+                    );
+                } else {
+                    eprintln!("retry: transport error ({msg}); retrying in {backoff}ms");
+                }
+                tokio::time::sleep(Duration::from_millis(backoff)).await;
+                attempts_used += 1;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// First `SHORT_UDID_LEN` characters of a UDID, for batch-mode log prefixing.
+fn short_udid(udid: &str) -> String {
+    udid.chars().take(SHORT_UDID_LEN).collect()
+}
+
+/// Single install attempt — no retry; `install_one` wraps the retry loop.
+async fn try_install(pd: &PerDevice, batch_mode: bool) -> Result<DeviceOutcome> {
+    let udid = pd.udid.as_str();
     let handle: DeviceHandle = usbmux::connect(udid).await?;
 
     match lockdown::pair_state(&handle).await? {
@@ -80,25 +391,133 @@ async fn install_one(udid: &str, args: &InstallArgs) -> Result<DeviceOutcome> {
 
     let values = lockdown::device_values(&handle).await?;
     if let Err(e) = lockdown::is_supported(&values) {
-        eprintln!("error: {udid}: {e}");
+        // Unsupported is its own terminal outcome, not a retryable error.
+        prefixed_eprintln(batch_mode, udid, &format!("{e}"));
         return Ok(DeviceOutcome::Unsupported);
     }
 
     let apps = installation_proxy::list_system_apps(&handle).await?;
-    // Migrated to resolve_target in a later task (2.5).
-    #[allow(deprecated)]
-    let app = installation_proxy::resolve_removable(&apps, &args.app)?;
+    let app = installation_proxy::resolve_target(&apps, pd.app.clone())?;
+
+    match probe::probe_installed(&handle, app).await {
+        Ok(true) if !pd.reinstall => {
+            prefixed_eprintln(
+                batch_mode,
+                udid,
+                "skipped: helper already installed (use --reinstall to override)",
+            );
+            return Ok(DeviceOutcome::Skipped);
+        }
+        Ok(true) => {
+            prefixed_eprintln(
+                batch_mode,
+                udid,
+                "probe: already installed; proceeding under --reinstall",
+            );
+        }
+        Ok(false) => {}
+        Err(e) => {
+            // Fail-open per §7.2a — a probe that fails leaves the pipeline
+            // unblocked rather than aborting a possibly-fixable install.
+            prefixed_eprintln(batch_mode, udid, &format!("probe failed, proceeding: {e}"));
+        }
+    }
 
     let helper =
-        trolldeploy_core::helper::resolve(args.helper.as_deref(), args.helper_unverified).await?;
+        trolldeploy_core::helper::resolve(pd.helper.as_deref(), pd.helper_unverified).await?;
 
     let backup = Backup::trollstore_helper(&helper.0, &app.bundle_name, &app.container_uuid);
     backup2::restore_sparse(&handle, &backup).await?;
 
-    if !args.no_reboot {
+    if pd.reboot {
         diagnostics::restart(&handle).await?;
     }
 
-    println!("OK {udid}");
     Ok(DeviceOutcome::Installed)
+}
+
+/// Emit a stderr line, prefixed with the short UDID when the batch holds
+/// more than one device.
+fn prefixed_eprintln(batch_mode: bool, udid: &str, msg: &str) {
+    if batch_mode {
+        eprintln!("[{}] {msg}", short_udid(udid));
+    } else {
+        eprintln!("{msg}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_udid_truncates_to_seven() {
+        assert_eq!(
+            short_udid("6618c3a75e68948f3cf4dd651a0573e7ca8397d3"),
+            "6618c3a"
+        );
+    }
+
+    #[test]
+    fn short_udid_handles_short_input() {
+        assert_eq!(short_udid("abc"), "abc");
+    }
+
+    #[test]
+    fn cli_app_source_none_is_default_with_fallback() {
+        assert!(matches!(
+            cli_app_source(None),
+            AppSource::DefaultWithFallback
+        ));
+    }
+
+    #[test]
+    fn cli_app_source_some_is_explicit() {
+        match cli_app_source(Some("Pages")) {
+            AppSource::Explicit(name) => assert_eq!(name, "Pages"),
+            AppSource::DefaultWithFallback => panic!("expected Explicit"),
+        }
+    }
+
+    #[test]
+    fn classify_exit_all_installed_is_zero() {
+        assert_eq!(classify_exit(3, 0, 0, 0, 3), EXIT_SUCCESS);
+    }
+
+    #[test]
+    fn classify_exit_installed_and_skipped_is_zero() {
+        assert_eq!(classify_exit(2, 1, 0, 0, 3), EXIT_SUCCESS);
+    }
+
+    #[test]
+    fn classify_exit_all_unsupported_is_three() {
+        assert_eq!(classify_exit(0, 0, 0, 3, 3), EXIT_ALL_UNSUPPORTED);
+    }
+
+    #[test]
+    fn classify_exit_mixed_unsupported_is_partial() {
+        assert_eq!(classify_exit(1, 0, 0, 2, 3), EXIT_PARTIAL_FAILURE);
+    }
+
+    #[test]
+    fn classify_exit_any_failure_is_partial() {
+        assert_eq!(classify_exit(2, 0, 1, 0, 3), EXIT_PARTIAL_FAILURE);
+    }
+
+    #[test]
+    fn classify_exit_empty_is_config_fatal() {
+        assert_eq!(classify_exit(0, 0, 0, 0, 0), EXIT_CONFIG_FATAL);
+    }
+
+    #[test]
+    fn validate_concurrency_accepts_boundary() {
+        assert!(validate_concurrency(1).is_ok());
+        assert!(validate_concurrency(8).is_ok());
+    }
+
+    #[test]
+    fn validate_concurrency_rejects_zero_and_nine() {
+        assert_eq!(validate_concurrency(0), Err(EXIT_CONFIG_FATAL));
+        assert_eq!(validate_concurrency(9), Err(EXIT_CONFIG_FATAL));
+    }
 }

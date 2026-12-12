@@ -15,7 +15,7 @@ path = "src/main.rs"
 [dependencies]
 trolldeploy-core = { path = "../trolldeploy-core" }
 clap = { version = "4", features = ["derive"] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "time"] }
 anyhow = "1"
 
 [dev-dependencies]

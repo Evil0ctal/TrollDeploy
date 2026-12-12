@@ -31,6 +31,7 @@ use trolldeploy_core::transport::installation_proxy::{self, AppSource};
 use trolldeploy_core::transport::lockdown::PairState;
 use trolldeploy_core::transport::usbmux::{ConnectionType, DeviceHandle};
 use trolldeploy_core::transport::{backup2, diagnostics, lockdown, usbmux};
+use trolldeploy_core::watch::InstallOutcome;
 
 use crate::cli::InstallArgs;
 
@@ -414,6 +415,77 @@ fn spawn_one(
         }
         (udid, outcome)
     });
+}
+
+/// Per-device settings for a watch-mode install.
+#[derive(Debug, Clone)]
+pub(crate) struct WatchInstall {
+    pub app: AppSource,
+    pub reboot: bool,
+    pub reinstall: bool,
+    pub json: bool,
+}
+
+/// Watch-mode entry point: run the full per-device pipeline (with the retry
+/// curve) for one UDID, emit terminal events, and map to a core outcome.
+///
+/// Retry budget is fixed at [`RETRY_FAILED_DEFAULT`]; watch is not designed
+/// for retry-heavy flows. Uses the bundled helper (no `--helper` override).
+pub(crate) async fn install_for_watch(
+    udid: String,
+    opts: WatchInstall,
+    emitter: Arc<Emitter>,
+) -> Result<InstallOutcome> {
+    let ctx = Ctx {
+        emitter,
+        json: opts.json,
+    };
+    let pd = PerDevice {
+        udid,
+        app: opts.app,
+        reboot: opts.reboot,
+        reinstall: opts.reinstall,
+        retry_failed: RETRY_FAILED_DEFAULT,
+        helper: None,
+        helper_unverified: false,
+    };
+    let udid = pd.udid.clone();
+    let started = Instant::now();
+    // Always batch-style output: watch handles many devices over its lifetime.
+    let outcome = install_one(pd, true, &ctx).await;
+    match &outcome {
+        Ok(DeviceOutcome::Installed) => {
+            let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            ctx.emitter.emit(&udid, Event::Installed { elapsed_ms });
+            if !ctx.json {
+                println!("OK {udid}");
+            }
+        }
+        Ok(DeviceOutcome::Skipped) => {
+            if !ctx.json {
+                println!("SKIP {udid}");
+            }
+        }
+        Ok(DeviceOutcome::Unsupported) => {}
+        Err(e) => {
+            let error = e.to_string();
+            ctx.emitter.emit(
+                &udid,
+                Event::Failed {
+                    error: &error,
+                    classified: classify_error(e),
+                },
+            );
+            if !ctx.json {
+                eprintln!("error: {udid}: {e}");
+            }
+        }
+    }
+    outcome.map(|o| match o {
+        DeviceOutcome::Installed => InstallOutcome::Installed,
+        DeviceOutcome::Skipped => InstallOutcome::Skipped,
+        DeviceOutcome::Unsupported => InstallOutcome::Unsupported,
+    })
 }
 
 /// Translate final counters into a process exit code.

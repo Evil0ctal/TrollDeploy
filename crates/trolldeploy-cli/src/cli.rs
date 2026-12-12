@@ -26,8 +26,8 @@ pub enum Command {
     List,
     /// Install the `TrollStore` persistence helper on one or more devices.
     Install(InstallArgs),
-    /// Watch for device connections (not yet implemented).
-    Watch,
+    /// Watch for device connections and install the helper on arrival.
+    Watch(WatchArgs),
     /// Diagnose the local environment and attached devices.
     Doctor,
 }
@@ -95,6 +95,41 @@ pub struct InstallArgs {
     /// Skip SHA-256 verification of an explicit `--helper` path.
     #[arg(long)]
     pub helper_unverified: bool,
+
+    /// Do not reboot the device after a successful install.
+    #[arg(long)]
+    pub no_reboot: bool,
+}
+
+/// Arguments for `trolldeploy watch`.
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Debug, Parser)]
+pub struct WatchArgs {
+    /// Comma-separated UDIDs trusted for automatic install.
+    #[arg(long, value_delimiter = ',')]
+    pub allowlist: Vec<String>,
+
+    /// File of trusted UDIDs, one per line (`#` comments and blanks ignored).
+    #[arg(long)]
+    pub allowlist_file: Option<PathBuf>,
+
+    /// Install on every newly attached device without prompting.
+    #[arg(long)]
+    pub trust_all: bool,
+
+    /// Maximum number of simultaneous installs. Must be in `1..=8`.
+    #[arg(long, default_value_t = 4)]
+    pub max_concurrent: u8,
+
+    /// Name of the removable system app to use as the install vector.
+    ///
+    /// Unset means "walk the fallback chain"; an explicit value pins it.
+    #[arg(long)]
+    pub app: Option<String>,
+
+    /// Install even when the helper is already present.
+    #[arg(long)]
+    pub reinstall: bool,
 
     /// Do not reboot the device after a successful install.
     #[arg(long)]

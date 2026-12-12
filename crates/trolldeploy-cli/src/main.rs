@@ -42,10 +42,7 @@ async fn main() {
             }
         },
         Command::Install(args) => commands::install::run(&args, cli.json).await,
-        Command::Watch => {
-            eprintln!("error: `watch` is not yet implemented");
-            2
-        }
+        Command::Watch(args) => commands::watch::run(&args, cli.json).await,
         Command::Doctor => commands::doctor::run(cli.json).await,
     };
 

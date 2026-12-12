@@ -10,6 +10,8 @@ TrollDeploy 是一款完全使用 Rust 重写的高性能 TrollStore 安装器�
 - **监听模式：** 常驻运行，设备一插入就自动安装，并可按设备设置信任策略。
 - **环境诊断（doctor）：** 开始之前检查 usbmuxd、配对状态、磁盘空间、helper 下载可达性及缓存完整性。
 - **卸载指引：** 检查设备并给出移除 helper 的分步指引。
+- **带 Doctor 与设置的图形界面：** 桌面窗口（`trolldeploy-gui`）提供设备列表、安装/重装/卸载、一键 Doctor 面板和设置弹窗。
+- **进度与日志：** 批量安装在 TTY 下显示 indicatif 进度条；全局 `-v`/`-q`/`--log-file` 参数控制日志输出。
 - **单一可执行文件：** 不依赖 Python、OpenSSL 或 libimobiledevice，并提供便于脚本处理的 NDJSON 事件流。
 
 ## 支持的设备
@@ -20,36 +22,29 @@ TrollDeploy 支持的 iOS / iPadOS 版本与 opa334/TrollStore helper 一致，�
 
 ## 安装
 
-目前尚未发布正式版本，请从源码构建（Rust 1.88，由 `rust-toolchain.toml` 固定）：
+任选其一：
 
-```sh
-cargo build --release -p trolldeploy-cli
-```
+- **crates.io**（发布后）：`cargo install trolldeploy-cli` 会安装 `trolldeploy` 可执行文件；GUI 为 `cargo install trolldeploy-gui`。
+- **Release 二进制：** 从 GitHub Releases 下载对应系统的压缩包，并用 `.sha256` 校验文件核对。
+- **Homebrew / Scoop：** 见下文。
+- **从源码构建**（Rust 1.88，由 `rust-toolchain.toml` 固定）：`cargo build --release -p trolldeploy-cli`，产物为 `target/release/trolldeploy`。
 
-生成的可执行文件位于 `target/release/trolldeploy`。
+macOS 图形界面：Release 提供 `TrollDeploy GUI.app`（标准 `.app` 包），在 Finder 中双击即可打开窗口，不再启动终端。二进制未签名：若被 Gatekeeper 拦截，请执行 `xattr -dr com.apple.quarantine "TrollDeploy GUI.app"`；Windows SmartScreen 也可能给出警告。
 
-发布流程由 [release-please](https://github.com/googleapis/release-please) 自动化：
+### Homebrew tap 与 Scoop bucket（MVP）
 
-1. 向 `Release` 分支提交 PR，使用约定式提交（`feat:`、`fix:`、`BREAKING CHANGE`）。
-2. 合并后，release-please 会打开一个 `chore(release)` PR，自动提升版本号并更新 `CHANGELOG.md`。
-3. 审阅并合并该发布 PR。
-4. release-please 创建 git 标签以及带有自动生成说明的 GitHub Release。
-5. `release.yml` 构建 4x2 矩阵（4 个目标平台的 CLI + GUI），并将产物附加到该 Release。
+每个稳定版 Release 的说明末尾会追加一个折叠的“For maintainers”部分（由 `release.yml` 中 `release` 任务调用 `scripts/gen-tap-snippets.sh` 生成），包含可直接粘贴的 Homebrew formula 和 Scoop manifest，其中的 URL 与 SHA256 均为真实值。这是 MVP：目前不会自动推送，创建仓库后需手动粘贴。
 
-配置（**必需**）：创建仓库密钥 `RELEASE_PLEASE_TOKEN`（PAT，需 `Contents: RW` + `Pull requests: RW`）。缺少它时，release-please 无法创建发布 PR，且 `release.yml` 不会在 release-please 创建的标签上触发（GITHUB_TOKEN 产生的事件不会触发工作流）。
+- Homebrew：创建 `Evil0ctal/homebrew-trolldeploy`，将 formula 提交为 `Formula/trolldeploy.rb`，用户执行 `brew tap Evil0ctal/trolldeploy && brew install trolldeploy`。
+- Scoop：创建 bucket 仓库（如 `Evil0ctal/scoop-bucket`），将 manifest 提交为 `bucket/trolldeploy.json`，用户执行 `scoop bucket add trolldeploy https://github.com/Evil0ctal/scoop-bucket && scoop install trolldeploy`。manifest 含 `checkver`/`autoupdate`，bucket 的 Excavator 工作流可自动升级。
 
-发布到 crates.io（配置）：`release.yml` 中的 `crates` 任务会在每个非预发布的 `v*` 标签上依次发布 `trolldeploy-core`、`trolldeploy-cli`、`trolldeploy-gui`。
-1. 创建 crates.io 账号（使用 GitHub 登录）并验证邮箱。
-2. 在 https://crates.io/me 生成 API token，勾选 `publish-new` 与 `publish-update` 权限。
-3. 将其添加为仓库密钥 `CRATES_IO_TOKEN`（`gh secret set CRATES_IO_TOKEN`）。
-
-注意：构建使用 `cargo build --locked`。release-please 通过 `extra-files` 同步 `Cargo.lock` 中三个工作区 crate 的版本号；请确认每个发布 PR 的差异中包含 `Cargo.lock`（备用方案：`cargo update -w`）。
-发布产物使用简短的 `<os>-<arch>` 后缀命名，而非 Rust 目标三元组，例如 `trolldeploy-0.1.0-linux-x86_64.tar.gz`、`trolldeploy-gui-0.1.0-macos-aarch64.tar.gz`、`trolldeploy-0.1.0-windows-x86_64.zip`（均附带 `.sha256` 校验文件）。下载链接格式：`https://github.com/Evil0ctal/TrollDeploy/releases/download/v<version>/trolldeploy-<version>-<os>-<arch>.<tar.gz|zip>`。依赖目标三元组的工具（如 cargo-binstall）需要覆盖 `pkg-url`。Release 说明为中英双语：分类标题附带中文，并在开头加入下载与解压提示。
-
+`dist/` 下的文件仅为起步模板，一旦有了真实 Release，其中的版本号和哈希就会过期。
 
 ## 使用方法
 
 所有子命令都支持全局参数 `--json`（见 [JSON 事件流](#json-事件流)）。
+
+全局日志参数（所有子命令）：`-v` / `-vv` / `-vvv` 依次提高详细程度（info、debug、trace）；`-q` / `--quiet` 仅输出错误（与 `-v` 互斥）；`--log-file <路径>` 同时将日志追加写入文件。
 
 ### `list`
 
@@ -68,6 +63,7 @@ trolldeploy install --all --concurrency 4
 目标来源三选一：`--udid <UDID>`（可重复）、`--all` 或 `--config <devices.toml>`。常用选项：`--app <名称>`、`--concurrency`（1-8）、`--retry-failed`、`--reinstall`、`--no-reboot`。
 
 - 未指定 `--app` 时，会按备选链（Tips、GarageBand、iMovie、Keynote 等）选用设备上第一个可卸载的应用。设置、电话、Safari 等核心系统应用即使被显式指定也不会被使用。
+- 在 TTY 中批量运行会显示 indicatif 进度条（每台设备一条，外加总进度）；使用 `--json` 或非 TTY 时仍为逐行输出。
 - 已安装 helper 的设备会被跳过，除非加上 `--reinstall`。
 - 退出码：`0` 成功，`1` 部分失败，`2` 配置错误，`3` 所有设备均不受支持。
 
@@ -109,6 +105,17 @@ trolldeploy completions --shell zsh > ~/.zfunc/_trolldeploy
 
 支持 `bash`、`zsh`、`fish`、`elvish` 和 `powershell`。
 
+## 真机冒烟测试（自托管 runner）
+
+`.github/workflows/real-device-smoke.yml` 是仅可手动触发（`workflow_dispatch`）的模板，会构建 CLI，并对真实 iPhone 依次执行安装、再次安装（应全部跳过）和卸载指引。它需要一台 Mac 上的自托管 runner，且至少连接一台已配对、已解锁的 iPhone（USB）。注意：它会为所有已连接设备安装 helper。
+
+1. 在仓库中打开 Settings、Actions、Runners、New self-hosted runner，选择 macOS，按页面给出的下载与 `./config.sh --url ... --token ...` 命令操作。
+2. `config.sh` 询问标签时添加 `trolldeploy-rig`（工作流目标为 `[self-hosted, macos, trolldeploy-rig]`）。使用 GitHub CLI 可获取令牌：`gh api -X POST repos/<owner>/<repo>/actions/runners/registration-token --jq .token`。
+3. 执行 `./svc.sh install && ./svc.sh start` 安装为服务，使其在登录会话中运行并能访问 usbmuxd。
+4. 确保已安装 Rust，在 iPhone 上信任这台 Mac 并保持解锁，然后在 Actions 页面运行该工作流。
+
+仅在你信任的私有仓库上使用自托管 runner；fork 可能在你的 Mac 上执行代码。
+
 ## 配置
 
 `install --config` 读取 TOML 设备清单。未知字段会被拒绝，UDID 必须是互不重复的 40 位十六进制字符串。命令行参数会覆盖 `[defaults]`。
@@ -131,13 +138,16 @@ reboot = false
 
 ## 图形界面
 
-TrollDeploy 同时提供桌面图形界面（`trolldeploy-gui`）：左侧展示已连接的 USB 设备，右侧查看详情并对所选设备运行 **Install / 安装**、**Reinstall / 强制重装** 或 **Uninstall / 卸载**，带实时事件日志和状态行。设备列表每 2 秒自动刷新；首选项（安装载体应用、并发、默认强制重装、完成后重启）保存在设置弹窗中，并持久化到 `<config-dir>/trolldeploy/gui.toml`。
+`trolldeploy-gui` 是面向更习惯窗口操作的桌面图形界面：左侧展示已连接的 USB 设备，可查看详情，并对所选设备运行 **Install / 安装**、**Reinstall / 强制重装** 或 **Uninstall / 卸载**，带实时事件日志和状态行。设备列表每 2 秒自动刷新。
+
+- **Doctor 面板：** 一键运行与 `trolldeploy doctor` 相同的检查（usbmuxd、配对、磁盘空间、下载可达性、缓存），无需打开终端。
+- **设置弹窗：** 安装载体应用、并发、默认强制重装、完成后重启；持久化到 `<config-dir>/trolldeploy/gui.toml`。
 
 ```sh
 cargo run -p trolldeploy-gui
 ```
 
-macOS 下通过 Finder 双击启动需要 `.app` 包（直接双击 Mach-O 会打开终端）。Linux 构建时需要 GTK/X11/xkbcommon 等开发包，具体清单见 `.github/workflows/release.yml`。
+macOS 的 Release 构建由 `scripts/package-macos-app.sh` 打包为 `TrollDeploy GUI.app`（含 Info.plist、图标和 `CFBundleExecutable`）。Linux 构建时需要 GTK/X11/xkbcommon 等开发包，清单见 `.github/workflows/release.yml`。
 
 ## JSON 事件流
 
@@ -146,6 +156,18 @@ macOS 下通过 Finder 双击启动需要 `.app` 包（直接双击 Mach-O 会�
 ```json
 {"schema_version":1,"ts":"2026-01-01T12:00:00.000Z","udid":"0123456","event":"installed","elapsed_ms":41230}
 ```
+
+## 维护者配置要求
+
+发布由 [release-please](https://github.com/googleapis/release-please) 自动化：向 `Release` 分支合并约定式提交（`feat:`、`fix:`、`BREAKING CHANGE`）后，会生成 `chore(release)` PR 来提升版本号并更新 `CHANGELOG.md`；合并该 PR 即创建标签和 GitHub Release，`release.yml` 随后构建 4x2 矩阵（4 个目标平台的 CLI + GUI）并附加产物。
+
+| 密钥 / 资源 | 用途 | 配置方法 |
+| --- | --- | --- |
+| `RELEASE_PLEASE_TOKEN`（**必需**） | release-please 发布 PR，并触发 `release.yml` | 需 `Contents: RW` + `Pull requests: RW` 的 PAT；`gh secret set RELEASE_PLEASE_TOKEN`。缺少时无法创建发布 PR，GITHUB_TOKEN 创建的标签也不会触发工作流。 |
+| `CRATES_IO_TOKEN` | `crates` 任务在稳定版 `v*` 标签上依次发布 `trolldeploy-core`、`trolldeploy-cli`、`trolldeploy-gui` | 用 GitHub 登录 crates.io 并验证邮箱，在 https://crates.io/me 生成含 `publish-new` 与 `publish-update` 权限的 token；`gh secret set CRATES_IO_TOKEN`。 |
+| 自托管 runner | 真机冒烟测试 | 见[真机冒烟测试](#真机冒烟测试自托管-runner)。 |
+
+说明：构建使用 `cargo build --locked`；请确认每个发布 PR 的差异中包含 `Cargo.lock`（备用方案：`cargo update -w`）。产物使用 `<os>-<arch>` 后缀命名，例如 `trolldeploy-0.1.0-linux-x86_64.tar.gz`、`trolldeploy-gui-0.1.0-macos-aarch64.tar.gz`、`trolldeploy-0.1.0-windows-x86_64.zip`，均附带 `.sha256`。下载链接格式：`https://github.com/Evil0ctal/TrollDeploy/releases/download/v<version>/trolldeploy-<version>-<os>-<arch>.<tar.gz|zip>`。依赖目标三元组的工具（如 cargo-binstall）需要覆盖 `pkg-url`。Release 说明为中英双语。
 
 ## 开发
 

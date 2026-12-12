@@ -18,6 +18,11 @@
         },
         {
           "type": "toml",
+          "path": "Cargo.toml",
+          "jsonpath": "$.workspace.dependencies.trolldeploy-core.version"
+        },
+        {
+          "type": "toml",
           "path": "Cargo.lock",
           "jsonpath": "$.package[?(@.name.value=='trolldeploy-core')].version"
         },

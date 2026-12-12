@@ -6,14 +6,18 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "TrollDeploy desktop GUI"
+description = "Desktop GUI for installing the TrollStore helper on iOS devices"
+homepage.workspace = true
+readme = "../../README.md"
+keywords.workspace = true
+categories = ["gui"]
 
 [[bin]]
 name = "trolldeploy-gui"
 path = "src/main.rs"
 
 [dependencies]
-trolldeploy-core = { path = "../trolldeploy-core" }
+trolldeploy-core.workspace = true
 # Pinned to the last 0.33 line that still fits MSRV 1.88; 0.34+ require
 # rustc 1.92+ and 0.36+ require 1.95. default-features=false drops wgpu and
 # accesskit; glow is the minimal renderer, wayland+x11 are required on

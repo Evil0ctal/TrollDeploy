@@ -9,3 +9,9 @@ rust-version = "1.88"
 license = "MIT"
 authors = ["Evil0ctal <adam@tikhub.io>"]
 repository = "https://github.com/Evil0ctal/TrollDeploy"
+homepage = "https://github.com/Evil0ctal/TrollDeploy"
+keywords = ["ios", "trollstore", "usb", "idevice", "installer"]
+
+[workspace.dependencies]
+# Version must match [workspace.package] version; bumped by release-please.
+trolldeploy-core = { path = "crates/trolldeploy-core", version = "0.1.1" }

@@ -38,6 +38,11 @@ Releases are automated with [release-please](https://github.com/googleapis/relea
 
 Setup (**required**): create a `RELEASE_PLEASE_TOKEN` repository secret (PAT with `Contents: RW` + `Pull requests: RW`). Without it, release-please cannot open the release PR, and `release.yml` will not trigger on release-please-created tags (GITHUB_TOKEN events do not start workflows).
 
+Publishing to crates.io (setup): the `crates` job in `release.yml` publishes `trolldeploy-core`, `trolldeploy-cli` and `trolldeploy-gui` (in that order) on each non-prerelease `v*` tag.
+1. Create a crates.io account (log in with GitHub) and verify your email.
+2. Generate an API token at https://crates.io/me with the `publish-new` and `publish-update` scopes.
+3. Add it as the repository secret `CRATES_IO_TOKEN` (`gh secret set CRATES_IO_TOKEN`).
+
 Note: builds use `cargo build --locked`. release-please bumps the three workspace crate versions in `Cargo.lock` via `extra-files`; check that `Cargo.lock` is in the diff of each release PR (fallback: `cargo update -w`).
 Release asset names use a short `<os>-<arch>` suffix instead of the Rust target triple, e.g. `trolldeploy-0.1.0-linux-x86_64.tar.gz`, `trolldeploy-gui-0.1.0-macos-aarch64.tar.gz`, `trolldeploy-0.1.0-windows-x86_64.zip` (each with a `.sha256` sidecar). URL pattern: `https://github.com/Evil0ctal/TrollDeploy/releases/download/v<version>/trolldeploy-<version>-<os>-<arch>.<tar.gz|zip>`. Tools that expect target triples (e.g. cargo-binstall) need a `pkg-url` override. Release notes are bilingual (English / 中文): section headings carry Chinese labels and a download/unpack tips block is prepended.
 

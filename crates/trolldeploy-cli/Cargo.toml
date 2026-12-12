@@ -6,14 +6,18 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "TrollDeploy cli"
+description = "Command-line batch installer for the TrollStore helper on iOS devices"
+homepage.workspace = true
+readme = "../../README.md"
+keywords.workspace = true
+categories = ["command-line-utilities"]
 
 [[bin]]
 name = "trolldeploy"
 path = "src/main.rs"
 
 [dependencies]
-trolldeploy-core = { path = "../trolldeploy-core" }
+trolldeploy-core.workspace = true
 clap = { version = "4", features = ["derive"] }
 clap_complete = "4"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "time"] }

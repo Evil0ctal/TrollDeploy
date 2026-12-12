@@ -6,7 +6,11 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Core library for TrollDeploy"
+description = "Core library for batch-installing the TrollStore helper on iOS devices over USB"
+homepage.workspace = true
+readme = "../../README.md"
+keywords.workspace = true
+categories = ["development-tools", "os"]
 
 [dependencies]
 anyhow = "1"

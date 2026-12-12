@@ -6,5 +6,6 @@ pub mod error;
 pub mod helper;
 pub mod telemetry;
 pub mod transport;
+pub mod watch;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

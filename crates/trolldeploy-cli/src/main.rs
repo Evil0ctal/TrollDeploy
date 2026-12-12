@@ -41,7 +41,7 @@ async fn main() {
                 error_exit_code(&e)
             }
         },
-        Command::Install(args) => commands::install::run(&args).await,
+        Command::Install(args) => commands::install::run(&args, cli.json).await,
         Command::Watch => {
             eprintln!("error: `watch` is not yet implemented");
             2

@@ -18,13 +18,15 @@
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use tokio::task::JoinSet;
 use trolldeploy_core::backup::bundle::Backup;
 use trolldeploy_core::config::fleet::{self, FleetConfig};
 use trolldeploy_core::error::{Error, Result};
 use trolldeploy_core::helper::probe;
+use trolldeploy_core::telemetry::events::{classify_error, Emitter, Event, SummaryCounts};
 use trolldeploy_core::transport::installation_proxy::{self, AppSource};
 use trolldeploy_core::transport::lockdown::PairState;
 use trolldeploy_core::transport::usbmux::{ConnectionType, DeviceHandle};
@@ -79,8 +81,18 @@ struct PerDevice {
     helper_unverified: bool,
 }
 
+/// Shared per-run output context: the NDJSON emitter plus whether plain-text
+/// terminal lines are suppressed (JSON mode keeps stdout NDJSON-only).
+#[derive(Debug, Clone)]
+struct Ctx {
+    emitter: Arc<Emitter>,
+    json: bool,
+}
+
 /// Run `trolldeploy install`. Returns the process exit code.
-pub async fn run(args: &InstallArgs) -> i32 {
+///
+/// `json` is the global `--json` flag: stdout becomes NDJSON events only.
+pub async fn run(args: &InstallArgs, json: bool) -> i32 {
     // Give the user a fast error on an explicit out-of-range `--concurrency`
     // before we touch config or usbmuxd. The merged value is re-validated
     // after `[defaults]` is layered in.
@@ -102,7 +114,16 @@ pub async fn run(args: &InstallArgs) -> i32 {
         return EXIT_CONFIG_FATAL;
     }
 
-    run_batch(plan, concurrency).await
+    let emitter = if json {
+        Emitter::stdout_json()
+    } else {
+        Emitter::disabled()
+    };
+    let ctx = Ctx {
+        emitter: Arc::new(emitter),
+        json,
+    };
+    run_batch(plan, concurrency, ctx).await
 }
 
 /// Validate that `n` is inside `1..=8`; otherwise print and return exit 2.
@@ -262,7 +283,7 @@ fn plan_from_config(cfg: &FleetConfig, args: &InstallArgs) -> Vec<PerDevice> {
 ///
 /// SIGINT stops refilling the pool; in-flight tasks are allowed to finish.
 /// Exit code is derived from the final counters.
-async fn run_batch(plan: Vec<PerDevice>, concurrency: u8) -> i32 {
+async fn run_batch(plan: Vec<PerDevice>, concurrency: u8, ctx: Ctx) -> i32 {
     let total = plan.len();
     let batch_mode = total > 1;
     let mut queue: VecDeque<PerDevice> = plan.into();
@@ -281,7 +302,7 @@ async fn run_batch(plan: Vec<PerDevice>, concurrency: u8) -> i32 {
             let Some(pd) = queue.pop_front() else {
                 break;
             };
-            spawn_one(&mut set, pd, batch_mode);
+            spawn_one(&mut set, pd, batch_mode, &ctx);
         }
         if set.is_empty() {
             break;
@@ -296,18 +317,24 @@ async fn run_batch(plan: Vec<PerDevice>, concurrency: u8) -> i32 {
                 match joined {
                     Ok((udid, Ok(DeviceOutcome::Installed))) => {
                         installed += 1;
-                        println!("OK {udid}");
+                        if !ctx.json {
+                            println!("OK {udid}");
+                        }
                     }
                     Ok((udid, Ok(DeviceOutcome::Skipped))) => {
                         skipped += 1;
-                        println!("SKIP {udid}");
+                        if !ctx.json {
+                            println!("SKIP {udid}");
+                        }
                     }
                     Ok((_udid, Ok(DeviceOutcome::Unsupported))) => {
                         unsupported += 1;
                     }
                     Ok((udid, Err(e))) => {
                         failed += 1;
-                        eprintln!("error: {udid}: {e}");
+                        if !ctx.json {
+                            eprintln!("error: {udid}: {e}");
+                        }
                     }
                     Err(e) => {
                         failed += 1;
@@ -319,15 +346,25 @@ async fn run_batch(plan: Vec<PerDevice>, concurrency: u8) -> i32 {
                 shutdown = true;
                 let remaining = queue.len();
                 queue.clear();
-                eprintln!(
-                    "received SIGINT; stopped spawning ({remaining} queued dropped), \
-                     waiting for in-flight installs to finish"
-                );
+                if !ctx.json {
+                    eprintln!(
+                        "received SIGINT; stopped spawning ({remaining} queued dropped), \
+                         waiting for in-flight installs to finish"
+                    );
+                }
             }
         }
     }
 
-    if batch_mode {
+    ctx.emitter.summary(SummaryCounts {
+        total: saturating_u32(total),
+        installed: saturating_u32(installed),
+        skipped: saturating_u32(skipped),
+        failed: saturating_u32(failed),
+        unsupported: saturating_u32(unsupported),
+    });
+
+    if batch_mode && !ctx.json {
         eprintln!(
             "summary: {installed} installed, {skipped} skipped, {failed} failed, \
              {unsupported} unsupported"
@@ -337,11 +374,44 @@ async fn run_batch(plan: Vec<PerDevice>, concurrency: u8) -> i32 {
     classify_exit(installed, skipped, failed, unsupported, total)
 }
 
+/// Saturating `usize` -> `u32` for counters.
+fn saturating_u32(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
 /// Spawn one device's install onto the `JoinSet`.
-fn spawn_one(set: &mut JoinSet<(String, Result<DeviceOutcome>)>, pd: PerDevice, batch_mode: bool) {
+///
+/// Emits the terminal `installed` / `failed` event once `install_one` returns.
+fn spawn_one(
+    set: &mut JoinSet<(String, Result<DeviceOutcome>)>,
+    pd: PerDevice,
+    batch_mode: bool,
+    ctx: &Ctx,
+) {
+    let ctx = ctx.clone();
     set.spawn(async move {
         let udid = pd.udid.clone();
-        let outcome = install_one(pd, batch_mode).await;
+        let started = Instant::now();
+        let outcome = install_one(pd, batch_mode, &ctx).await;
+        match &outcome {
+            Ok(DeviceOutcome::Installed) => {
+                let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                ctx.emitter.emit(&udid, Event::Installed { elapsed_ms });
+            }
+            Err(e) => {
+                let error = e.to_string();
+                ctx.emitter.emit(
+                    &udid,
+                    Event::Failed {
+                        error: &error,
+                        classified: classify_error(e),
+                    },
+                );
+            }
+            // `skipped_already_installed` and unsupported `failed` events are
+            // emitted inside `try_install`, where the context is available.
+            Ok(DeviceOutcome::Skipped | DeviceOutcome::Unsupported) => {}
+        }
         (udid, outcome)
     });
 }
@@ -369,15 +439,17 @@ fn classify_exit(
 
 /// Carry one device through the install pipeline, including its own
 /// transport-retry curve. See module docs for the retry contract.
-async fn install_one(pd: PerDevice, batch_mode: bool) -> Result<DeviceOutcome> {
+async fn install_one(pd: PerDevice, batch_mode: bool, ctx: &Ctx) -> Result<DeviceOutcome> {
     let mut attempts_used: u32 = 0;
     loop {
-        match try_install(&pd, batch_mode).await {
+        match try_install(&pd, batch_mode, ctx).await {
             Ok(outcome) => return Ok(outcome),
             Err(Error::Transport(msg)) if attempts_used < pd.retry_failed => {
                 let idx = usize::try_from(attempts_used).unwrap_or(RETRY_BACKOFF_MS.len() - 1);
                 let backoff = RETRY_BACKOFF_MS[idx.min(RETRY_BACKOFF_MS.len() - 1)];
-                if batch_mode {
+                if ctx.json {
+                    // NDJSON mode: the terminal `failed` event carries the outcome.
+                } else if batch_mode {
                     eprintln!(
                         "[{}] retry: transport error ({msg}); retrying in {backoff}ms",
                         short_udid(&pd.udid)
@@ -399,32 +471,65 @@ fn short_udid(udid: &str) -> String {
 }
 
 /// Single install attempt — no retry; `install_one` wraps the retry loop.
-async fn try_install(pd: &PerDevice, batch_mode: bool) -> Result<DeviceOutcome> {
+async fn try_install(pd: &PerDevice, batch_mode: bool, ctx: &Ctx) -> Result<DeviceOutcome> {
     let udid = pd.udid.as_str();
+    let em = ctx.emitter.as_ref();
     let handle: DeviceHandle = usbmux::connect(udid).await?;
 
     match lockdown::pair_state(&handle).await? {
-        PairState::Paired => {}
+        PairState::Paired => em.emit(udid, Event::PairCheck { status: "paired" }),
         PairState::Unpaired => {
+            em.emit(udid, Event::PairCheck { status: "unpaired" });
             return Err(Error::Unpaired {
                 udid: udid.to_string(),
-            })
+            });
         }
     }
 
     let values = lockdown::device_values(&handle).await?;
     if let Err(e) = lockdown::is_supported(&values) {
         // Unsupported is its own terminal outcome, not a retryable error.
-        prefixed_eprintln(batch_mode, udid, &format!("{e}"));
+        em.emit(
+            udid,
+            Event::Failed {
+                error: &e.to_string(),
+                classified: "unsupported",
+            },
+        );
+        log_plain(ctx, batch_mode, udid, &format!("{e}"));
         return Ok(DeviceOutcome::Unsupported);
     }
 
     let apps = installation_proxy::list_system_apps(&handle).await?;
     let app = installation_proxy::resolve_target(&apps, pd.app.clone())?;
+    let via = match pd.app {
+        AppSource::Explicit(_) => "explicit",
+        AppSource::DefaultWithFallback => "default",
+    };
+    em.emit(
+        udid,
+        Event::AppResolved {
+            app: &app.bundle_name,
+            via,
+        },
+    );
 
     match probe::probe_installed(&handle, app).await {
         Ok(true) if !pd.reinstall => {
-            prefixed_eprintln(
+            em.emit(
+                udid,
+                Event::ProbeResult {
+                    already_installed: true,
+                },
+            );
+            em.emit(
+                udid,
+                Event::SkippedAlreadyInstalled {
+                    app: &app.bundle_name,
+                },
+            );
+            log_plain(
+                ctx,
                 batch_mode,
                 udid,
                 "skipped: helper already installed (use --reinstall to override)",
@@ -432,17 +537,34 @@ async fn try_install(pd: &PerDevice, batch_mode: bool) -> Result<DeviceOutcome> 
             return Ok(DeviceOutcome::Skipped);
         }
         Ok(true) => {
-            prefixed_eprintln(
+            em.emit(
+                udid,
+                Event::ProbeResult {
+                    already_installed: true,
+                },
+            );
+            log_plain(
+                ctx,
                 batch_mode,
                 udid,
                 "probe: already installed; proceeding under --reinstall",
             );
         }
-        Ok(false) => {}
+        Ok(false) => em.emit(
+            udid,
+            Event::ProbeResult {
+                already_installed: false,
+            },
+        ),
         Err(e) => {
             // Fail-open per §7.2a — a probe that fails leaves the pipeline
             // unblocked rather than aborting a possibly-fixable install.
-            prefixed_eprintln(batch_mode, udid, &format!("probe failed, proceeding: {e}"));
+            log_plain(
+                ctx,
+                batch_mode,
+                udid,
+                &format!("probe failed, proceeding: {e}"),
+            );
         }
     }
 
@@ -450,7 +572,9 @@ async fn try_install(pd: &PerDevice, batch_mode: bool) -> Result<DeviceOutcome> 
         trolldeploy_core::helper::resolve(pd.helper.as_deref(), pd.helper_unverified).await?;
 
     let backup = Backup::trollstore_helper(&helper.0, &app.bundle_name, &app.container_uuid);
+    em.emit(udid, Event::RestoreStart);
     backup2::restore_sparse(&handle, &backup).await?;
+    em.emit(udid, Event::RestoreComplete);
 
     if pd.reboot {
         diagnostics::restart(&handle).await?;
@@ -459,9 +583,12 @@ async fn try_install(pd: &PerDevice, batch_mode: bool) -> Result<DeviceOutcome> 
     Ok(DeviceOutcome::Installed)
 }
 
-/// Emit a stderr line, prefixed with the short UDID when the batch holds
-/// more than one device.
-fn prefixed_eprintln(batch_mode: bool, udid: &str, msg: &str) {
+/// Emit a plain stderr line (suppressed in JSON mode), prefixed with the
+/// short UDID when the batch holds more than one device.
+fn log_plain(ctx: &Ctx, batch_mode: bool, udid: &str, msg: &str) {
+    if ctx.json {
+        return;
+    }
     if batch_mode {
         eprintln!("[{}] {msg}", short_udid(udid));
     } else {

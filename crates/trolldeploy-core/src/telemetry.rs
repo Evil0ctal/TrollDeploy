@@ -1,4 +1,6 @@
-//! Tracing bootstrap.
+//! Tracing bootstrap and the NDJSON event emitter.
+
+pub mod events;
 
 use tracing_subscriber::EnvFilter;
 

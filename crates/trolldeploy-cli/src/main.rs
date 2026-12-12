@@ -29,7 +29,9 @@ fn error_exit_code(e: &Error) -> i32 {
 async fn main() {
     let cli = Cli::parse();
 
-    if let Err(e) = trolldeploy_core::telemetry::init(cli.json) {
+    if let Err(e) =
+        trolldeploy_core::telemetry::init(cli.json, cli.verbose, cli.quiet, cli.log_file.clone())
+    {
         eprintln!("warning: failed to initialize logging: {e}");
     }
 

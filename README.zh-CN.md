@@ -26,7 +26,7 @@ TrollDeploy 支持的 iOS / iPadOS 版本与 opa334/TrollStore helper 一致，�
 cargo build --release -p trolldeploy-cli
 ```
 
-生成的可执行文件位于 `target/release/trolldeploy`。每次向 `Release` 分支推送代码时，发布工作流会自动在 GitHub Actions 上构建各平台的二进制文件。
+生成的可执行文件位于 `target/release/trolldeploy`。每次向 `Release` 分支推送代码时，发布工作流会自动在 GitHub Actions 上构建各平台的二进制文件。 推送到 `Release` 分支会生成附加在该工作流运行上的构建产物（可在 Actions 页面下载，保留 90 天），而推送 `v*` 标签还会额外创建公开的 GitHub Release，并附上相同的二进制文件作为永久下载。
 
 ## 使用方法
 

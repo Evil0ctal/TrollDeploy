@@ -56,7 +56,7 @@ jobs:
         shell: bash
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            NAME="$GITHUB_REF_NAME"
+            NAME="${GITHUB_REF_NAME#v}"   # "v0.1.0" -> "0.1.0"
           else
             PKG=$(grep '^version = ' Cargo.toml | head -1 | awk -F\" '{print $2}')
             NAME="${PKG}+${GITHUB_SHA::7}"

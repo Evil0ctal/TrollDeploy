@@ -88,6 +88,7 @@ pub fn resolve_removable<'a>(apps: &'a [SystemApp], wanted_name: &str) -> Result
         .find(|a| normalize(&a.bundle_name) == wanted)
         .ok_or_else(|| Error::AppNotFound {
             name: wanted_name.to_string(),
+            available: Vec::new(),
         })?;
     if app.path.starts_with(REMOVABLE_ROOT) {
         Ok(app)

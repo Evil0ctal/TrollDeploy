@@ -116,6 +116,17 @@ Supports `bash`, `zsh`, `fish`, `elvish` and `powershell`.
 
 Only run self-hosted runners on private repositories you trust; forks can execute code on your Mac.
 
+## Signing (optional)
+
+Our prebuilt binaries are **unsigned**. On macOS, Gatekeeper blocks them until you run `xattr -dr com.apple.quarantine <binary-or-app>` once after download. On Windows, SmartScreen shows a warning that you can click through ("More info", then "Run anyway").
+
+If you want signed binaries that just work for end users, there are two paths:
+
+- **macOS Developer ID** ($99/year): generate the certificate in the Apple Developer portal, add the `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD` and `APPLE_TEAM_ID` secrets to the repository, then sign and notarize in `release.yml` with `rcodesign` (pure Rust). TODO: no PR yet.
+- **Windows Authenticode** (EV certificate, $300+/year from DigiCert or Sectigo): sign the `.exe` with `signtool.exe` in the release workflow.
+
+This is a maintainer decision that can be made later; v1 ships unsigned deliberately.
+
 ## Configuration
 
 `install --config` reads a TOML fleet file. Unknown fields are rejected and UDIDs must be unique 40-character hex strings. Command-line flags override `[defaults]`.

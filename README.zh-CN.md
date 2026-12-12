@@ -116,6 +116,17 @@ trolldeploy completions --shell zsh > ~/.zfunc/_trolldeploy
 
 仅在你信任的私有仓库上使用自托管 runner；fork 可能在你的 Mac 上执行代码。
 
+## 签名（可选）
+
+预编译二进制**未签名**。在 macOS 上，下载后需运行一次 `xattr -dr com.apple.quarantine <二进制或 app>`，否则会被 Gatekeeper 拦截。在 Windows 上，SmartScreen 会弹出警告，点击“更多信息”再“仍要运行”即可。
+
+如果希望签名后让最终用户开箱即用，有两条路径：
+
+- **macOS Developer ID**（$99/年）：在 Apple Developer 门户生成证书，向仓库添加 `APPLE_SIGNING_IDENTITY`、`APPLE_ID`、`APPLE_PASSWORD`、`APPLE_TEAM_ID` 四个 secrets，然后在 `release.yml` 中使用纯 Rust 的 `rcodesign` 签名并公证。TODO：暂无对应 PR。
+- **Windows Authenticode**（EV 证书，DigiCert 或 Sectigo，$300+/年）：在发布工作流中用 `signtool.exe` 对 `.exe` 签名。
+
+是否签名可由维护者日后决定；v1 有意以未签名形式发布。
+
 ## 配置
 
 `install --config` 读取 TOML 设备清单。未知字段会被拒绝，UDID 必须是互不重复的 40 位十六进制字符串。命令行参数会覆盖 `[defaults]`。

@@ -2,45 +2,35 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-A maintained, Rust-native successor to TrollRestore, with batch installation.
+TrollDeploy is a high-performance TrollStore installer written entirely in Rust. It installs the TrollStore helper on iOS / iPadOS devices over USB, one device or a whole rack at a time.
 
-> **Status:** in development. No release has been tagged yet. Releases will ship the CLI only; the desktop GUI is not shipped.
+## What TrollDeploy does
 
-## What is TrollDeploy
-
-TrollDeploy installs the TrollStore helper on supported iOS/iPadOS devices over USB. It reuses the sparse-restore primitive from the upstream TrollRestore project: it replaces a removable system app's container with the helper through a backup restore. Unlike the Python original, it can target many devices from one workstation in a single run.
-
-- Written in Rust. Each target ships as one binary, with no Python runtime, OpenSSL or libimobiledevice.
-- The logic lives in `trolldeploy-core`, shared by the CLI (`trolldeploy`) and the planned GUI (`trolldeploy-gui`, a placeholder for now).
-- Intended for workshops, repair shops and device labs. Devices must already be paired ("Trust This Computer").
-- Only USB devices are handled. Wi-Fi-attached devices are skipped.
+- **Batch install:** deploy the helper to many USB devices in one run, with bounded concurrency, retries and a pre-flight probe that skips devices that already have it.
+- **Watch mode:** stay running and install on each device as it is plugged in, with a per-device trust policy.
+- **Doctor:** check usbmuxd, pairing, disk space, helper download reachability and cache integrity before you start.
+- **Uninstall guidance:** check devices and get step-by-step removal guidance for the helper.
+- **Single binary:** no Python runtime, OpenSSL or libimobiledevice. Scriptable through an NDJSON event stream.
 
 ## Supported devices
 
-| Platform | Supported versions |
-|----------|--------------------|
-| iOS / iPadOS 15.2 - 16.7 | 15.2 through 16.7 build 20H18 (RC) |
-| iOS / iPadOS 17.0 | Builds 21A326 / 21A327 / 21A329 / 21A331 |
+TrollDeploy supports the same iOS / iPadOS builds that the opa334/TrollStore helper supports. See <https://github.com/opa334/TrollStore/blob/main/README.md> for the current compatibility list. At the time of writing, the window spans iOS 15.2 through 17.0 build 21A331.
 
-Other versions, including iOS 14, 15.0-15.1.1 and 17.0.1 or later, are not supported and are reported as unsupported.
-
-Host requirements: Windows needs Apple Mobile Device Service (from iTunes or the Apple Devices app); Linux needs the `usbmuxd` daemon; macOS 11+ needs nothing extra.
+Devices must be connected over USB and already paired ("Trust This Computer"). Host requirements: Windows needs Apple Mobile Device Service (from iTunes or the Apple Devices app); Linux needs the `usbmuxd` daemon; macOS needs nothing extra.
 
 ## Install
 
-No release has been tagged yet, so there are no prebuilt binaries. Build from source (Rust 1.85, pinned by `rust-toolchain.toml`):
+There is no tagged release yet, so build from source (Rust 1.85, pinned by `rust-toolchain.toml`):
 
 ```sh
 cargo build --release -p trolldeploy-cli
 ```
 
-The binary is `target/release/trolldeploy`.
-
-The release workflow already exists (`.github/workflows/release.yml`) and will run on the first `v*` tag. Once v0.1.0 is cut, prebuilt binaries and SHA-256 sums for `x86_64-pc-windows-msvc`, `x86_64-apple-darwin`, `aarch64-apple-darwin` and `x86_64-unknown-linux-gnu` will be attached to the GitHub Release. Those builds will be unsigned, so macOS Gatekeeper and Windows SmartScreen may warn on first run.
+The binary is `target/release/trolldeploy`. The release workflow runs automatically on every push to the `Release` branch and builds the platform binaries on GitHub Actions.
 
 ## Usage
 
-All subcommands accept the global `--json` flag, which writes logs and per-device events as NDJSON (one JSON object per line, with a `schema_version` field).
+Every subcommand accepts the global `--json` flag (see [JSON event stream](#json-event-stream)).
 
 ### `list`
 
@@ -48,7 +38,7 @@ All subcommands accept the global `--json` flag, which writes logs and per-devic
 trolldeploy list
 ```
 
-Lists devices known to usbmuxd with iOS version, support verdict and UDID.
+Shows each USB device with its iOS version, support verdict and UDID.
 
 ### `install`
 
@@ -56,17 +46,17 @@ Lists devices known to usbmuxd with iOS version, support verdict and UDID.
 trolldeploy install --all --concurrency 4
 ```
 
-Installs on one or more devices. Pick exactly one source: `--udid <UDID>` (repeatable), `--all` (every USB device), or `--config <devices.toml>`. Other options: `--app`, `--concurrency` (1-8, default 4), `--retry-failed` (default 2), `--reinstall`, `--no-reboot`, `--helper <path>` (with `--helper-unverified` to skip the SHA-256 check).
+Pick exactly one target source: `--udid <UDID>` (repeatable), `--all`, or `--config <devices.toml>`. Useful options: `--app <Name>`, `--concurrency` (1-8), `--retry-failed`, `--reinstall`, `--no-reboot`.
 
-By default the helper binary is the pinned TrollStore 2.1.1 `PersistenceHelper_Embedded`, verified against a compiled-in SHA-256.
+- Without `--app`, the first removable app found from a fallback chain (Tips, GarageBand, iMovie, Keynote, ...) is used. Core system apps (Settings, Phone, Safari, ...) are never used, even if named.
+- Devices that already have the helper are skipped unless you pass `--reinstall`.
+- Exit codes: `0` success, `1` partial failure, `2` configuration error, `3` every device unsupported.
 
-**Pre-flight probe and `--reinstall`.** Before restoring, the tool checks whether the target container already holds the helper. If it does, the device is skipped and counted as skipped, not failed. If the probe cannot tell, it proceeds with the install. `--reinstall` bypasses the probe and installs anyway.
+With `--json`, each step is one line:
 
-**Target app.** Without `--app`, the tool walks a fallback chain and uses the first removable app present on the device: Tips, GarageBand, iMovie, Keynote, Numbers, Pages, Books, Podcasts, News, Stocks. With `--app <Name>`, exactly that app is used and there is no fallback.
-
-**Sensitive-app blocklist.** Core system apps can never be the install vector, even when removable and even when named explicitly with `--app`: Settings, Phone, Messages, Camera, Photos, Safari, Mail, AppStore, FindMy, Shortcuts, Files, Health, Wallet, Clock, Calendar, Weather, Maps, Music. Naming one is a configuration error (exit 2) and nothing is installed.
-
-**Exit codes:** `0` success (including already-installed skips), `1` partial failure, `2` configuration error, `3` every device unsupported.
+```sh
+trolldeploy --json install --udid 0123456789abcdef0123456789abcdef01234567
+```
 
 ### `watch`
 
@@ -74,7 +64,7 @@ By default the helper binary is the pinned TrollStore 2.1.1 `PersistenceHelper_E
 trolldeploy watch --allowlist-file trusted-udids.txt --max-concurrent 4
 ```
 
-Runs until Ctrl-C, installing on each device as it is plugged in. Trust is decided per device: `--allowlist` (comma-separated UDIDs), `--allowlist-file` (one UDID per line, `#` comments allowed), `--trust-all`, or otherwise an interactive prompt. With `--json` no prompt is possible, so one of the three trust options is required. Also accepts `--app`, `--reinstall`, `--no-reboot`.
+Runs until Ctrl-C. Trust is per device: `--allowlist`, `--allowlist-file` (one UDID per line), `--trust-all`, or an interactive prompt. With `--json` one of the three flags is required.
 
 ### `doctor`
 
@@ -82,19 +72,27 @@ Runs until Ctrl-C, installing on each device as it is plugged in. Trust is decid
 trolldeploy doctor
 ```
 
-Checks the environment and attached devices (usbmuxd, pairing state, free disk space, reachability of the helper release URL, helper cache integrity) and prints a pass/fail/skip table with hints. Use `--json` for machine-readable output.
+Prints a pass/fail/skip table with hints for fixing problems.
+
+### `uninstall`
+
+```sh
+trolldeploy uninstall --udid 0123456789abcdef0123456789abcdef01234567
+```
+
+Checks the target devices and prints guidance for removing the helper.
 
 ### `completions`
 
 ```sh
-trolldeploy completions --shell zsh > /usr/local/share/zsh/site-functions/_trolldeploy
+trolldeploy completions --shell zsh > ~/.zfunc/_trolldeploy
 ```
 
-Shell completions: prints a completion script to stdout for `bash`, `zsh`, `fish`, `elvish` or `powershell`.
+Supports `bash`, `zsh`, `fish`, `elvish` and `powershell`.
 
 ## Configuration
 
-`install --config` reads a TOML fleet file. Unknown fields are rejected, UDIDs must be 40 hex characters and unique, and at least one device is required. Command-line flags override `[defaults]`.
+`install --config` reads a TOML fleet file. Unknown fields are rejected and UDIDs must be unique 40-character hex strings. Command-line flags override `[defaults]`.
 
 ```toml
 [defaults]
@@ -112,20 +110,30 @@ app = "Stocks"      # per-device override
 reboot = false
 ```
 
-## Status / contributing
+## JSON event stream
 
-Phases 0-2 are implemented: single and batch install, `watch`, `doctor`, the probe, the fallback chain, the blocklist, fleet config and NDJSON output. Not done yet: the GUI and the first tagged release (the release workflow itself is in place). Wi-Fi-attached devices are skipped; this is deliberate for now.
+With `--json`, logs and per-device events are written as NDJSON: one JSON object per line, always starting with `"schema_version":1`. UDIDs are shortened to 7 characters, and a final `summary` event carries the batch totals.
 
-Issues and pull requests are welcome. Before submitting, run:
-
-```sh
-cargo fmt --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+```json
+{"schema_version":1,"ts":"2026-01-01T12:00:00.000Z","udid":"0123456","event":"installed","elapsed_ms":41230}
 ```
 
-## Attribution and license
+## Development
 
-See [NOTICE](NOTICE) for upstream credits: JJTech (sparserestore primitive), Nathan (verygenericname) who turned it into a TrollStore installer, and Mike (TheMasterOfMike) and Dhinak G for fixes and polish.
+```sh
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --check
+```
 
-MIT; see [LICENSE](LICENSE). Copyright (c) 2026 Evil0ctal.
+`cargo run -p trolldeploy-core --example dump_system_apps` lists the system apps on an attached device, which is useful when tuning the fallback chain. Issues and pull requests are welcome.
+
+## Credits
+
+- [opa334/TrollStore](https://github.com/opa334/TrollStore): the installer whose persistence helper TrollDeploy deploys.
+- [JJTech0130/TrollRestore](https://github.com/JJTech0130/TrollRestore): the original Python sparse-restore flow this project ports to Rust.
+- Thanks to Nathan, Mike and Dhinak G for the sparse-restore research cited in TrollRestore. See [NOTICE](NOTICE) for details.
+
+## License
+
+MIT, see [LICENSE](LICENSE). Copyright (c) 2026 Evil0ctal.

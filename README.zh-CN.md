@@ -82,6 +82,14 @@ trolldeploy doctor
 
 检查运行环境和已连接设备（usbmuxd、配对状态、可用磁盘空间、helper 发布地址可达性、helper 缓存完整性），并输出带提示的通过/失败/跳过表格。使用 `--json` 可得到机器可读的输出。
 
+### `completions`
+
+```sh
+trolldeploy completions --shell zsh > /usr/local/share/zsh/site-functions/_trolldeploy
+```
+
+Shell 补全：向标准输出打印补全脚本，支持 `bash`、`zsh`、`fish`、`elvish`、`powershell`。
+
 ## 配置
 
 `install --config` 读取 TOML 格式的设备清单文件。未知字段会被拒绝，UDID 必须是 40 位十六进制且不重复，至少需要一台设备。命令行参数优先于 `[defaults]`。

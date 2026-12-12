@@ -30,6 +30,16 @@ pub enum Command {
     Watch(WatchArgs),
     /// Diagnose the local environment and attached devices.
     Doctor,
+    /// Print shell completions to stdout.
+    Completions(CompletionsArgs),
+}
+
+/// Arguments for `trolldeploy completions`.
+#[derive(Debug, Parser)]
+pub struct CompletionsArgs {
+    /// Shell to generate completions for.
+    #[arg(long)]
+    pub shell: clap_complete::Shell,
 }
 
 /// Arguments for `trolldeploy install`.

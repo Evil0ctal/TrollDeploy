@@ -82,6 +82,14 @@ trolldeploy doctor
 
 Checks the environment and attached devices (usbmuxd, pairing state, free disk space, reachability of the helper release URL, helper cache integrity) and prints a pass/fail/skip table with hints. Use `--json` for machine-readable output.
 
+### `completions`
+
+```sh
+trolldeploy completions --shell zsh > /usr/local/share/zsh/site-functions/_trolldeploy
+```
+
+Shell completions: prints a completion script to stdout for `bash`, `zsh`, `fish`, `elvish` or `powershell`.
+
 ## Configuration
 
 `install --config` reads a TOML fleet file. Unknown fields are rejected, UDIDs must be 40 hex characters and unique, and at least one device is required. Command-line flags override `[defaults]`.

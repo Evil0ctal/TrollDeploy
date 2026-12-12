@@ -44,6 +44,7 @@ async fn main() {
         Command::Install(args) => commands::install::run(&args, cli.json).await,
         Command::Watch(args) => commands::watch::run(&args, cli.json).await,
         Command::Doctor => commands::doctor::run(cli.json).await,
+        Command::Completions(args) => commands::completions::run(&args),
     };
 
     std::process::exit(exit_code);

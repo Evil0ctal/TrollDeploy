@@ -67,14 +67,22 @@ pub struct SystemApp {
     pub path: PathBuf,
     /// Parent directory name of `path` (the bundle container UUID); empty if none.
     pub container_uuid: String,
+    /// `CFBundleIdentifier` from the browse response, if reported.
+    pub bundle_identifier: Option<String>,
 }
 
 fn proxy_err(context: &str, e: &IdeviceError) -> Error {
     Error::Lockdown(format!("installation_proxy {context}: {e}"))
 }
 
-/// Build a [`SystemApp`] from a `Path` attribute; `None` if it has no file name.
-fn app_from_path(path: PathBuf) -> Option<SystemApp> {
+/// Build a [`SystemApp`] from a browse entry; `None` if it lacks a `Path`
+/// string or the path has no file name.
+fn app_from_entry(entry: &plist::Dictionary) -> Option<SystemApp> {
+    let path = PathBuf::from(entry.get("Path")?.as_string()?);
+    let bundle_identifier = entry
+        .get("CFBundleIdentifier")
+        .and_then(plist::Value::as_string)
+        .map(str::to_owned);
     let bundle_name = path.file_name()?.to_string_lossy().into_owned();
     let container_uuid = path
         .parent()
@@ -85,6 +93,7 @@ fn app_from_path(path: PathBuf) -> Option<SystemApp> {
         bundle_name,
         path,
         container_uuid,
+        bundle_identifier,
     })
 }
 
@@ -112,8 +121,7 @@ pub async fn list_system_apps(h: &DeviceHandle) -> Result<Vec<SystemApp>> {
         .map_err(|e| proxy_err("browse", &e))?;
     Ok(entries
         .iter()
-        .filter_map(|v| v.as_dictionary()?.get("Path")?.as_string())
-        .filter_map(|p| app_from_path(PathBuf::from(p)))
+        .filter_map(|v| app_from_entry(v.as_dictionary()?))
         .collect())
 }
 

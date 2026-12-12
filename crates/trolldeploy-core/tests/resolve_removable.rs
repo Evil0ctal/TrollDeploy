@@ -13,6 +13,7 @@ fn app(uuid: &str, name: &str) -> SystemApp {
             "/private/var/containers/Bundle/Application/{uuid}/{name}.app"
         )),
         container_uuid: uuid.into(),
+        bundle_identifier: None,
     }
 }
 
@@ -111,6 +112,7 @@ fn legacy_removable(name: &str, uuid: &str) -> SystemApp {
             "/private/var/containers/Bundle/Application/{uuid}/{name}.app"
         )),
         container_uuid: uuid.into(),
+        bundle_identifier: None,
     }
 }
 
@@ -119,6 +121,7 @@ fn builtin(name: &str) -> SystemApp {
         bundle_name: format!("{name}.app"),
         path: PathBuf::from(format!("/Applications/{name}.app")),
         container_uuid: String::new(),
+        bundle_identifier: None,
     }
 }
 

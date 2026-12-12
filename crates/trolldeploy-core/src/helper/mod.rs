@@ -4,6 +4,7 @@
 //! then download from the pinned release URL. All paths except an explicit
 //! path with `allow_unverified` are SHA-256 verified.
 
+pub mod probe;
 pub(crate) mod pinned;
 
 use std::fmt;

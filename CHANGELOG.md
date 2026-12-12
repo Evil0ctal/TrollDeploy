@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/Evil0ctal/TrollDeploy/compare/v0.1.1...v0.2.0) (2026-12-12)
+
+
+### Features
+
+* **gui:** implement minimum viable desktop GUI with device list, install/reinstall/uninstall, live event log ([0c86713](https://github.com/Evil0ctal/TrollDeploy/commit/0c867134ddeb5c1b24cbac506b9deb3b4aeac304))
+
 ## [0.1.1](https://github.com/Evil0ctal/TrollDeploy/compare/v0.1.0...v0.1.1) (2026-12-12)
 
 

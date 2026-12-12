@@ -45,6 +45,11 @@ const EXIT_SUCCESS: i32 = 0;
 const CONCURRENCY_MIN: u8 = 1;
 const CONCURRENCY_MAX: u8 = 8;
 
+/// Compile-time default used when neither the CLI nor the config supplies one.
+const CONCURRENCY_DEFAULT: u8 = 4;
+/// Compile-time retry budget used when neither the CLI nor the config supplies one.
+const RETRY_FAILED_DEFAULT: u32 = 2;
+
 /// Retry backoff, indexed by retries already used (clamped to the last).
 const RETRY_BACKOFF_MS: [u64; 3] = [500, 1000, 2000];
 
@@ -76,8 +81,13 @@ struct PerDevice {
 
 /// Run `trolldeploy install`. Returns the process exit code.
 pub async fn run(args: &InstallArgs) -> i32 {
-    if let Err(code) = validate_concurrency(args.concurrency) {
-        return code;
+    // Give the user a fast error on an explicit out-of-range `--concurrency`
+    // before we touch config or usbmuxd. The merged value is re-validated
+    // after `[defaults]` is layered in.
+    if let Some(n) = args.concurrency {
+        if let Err(code) = validate_concurrency(n) {
+            return code;
+        }
     }
 
     let (plan, concurrency) = match resolve_sources(args).await {
@@ -105,6 +115,16 @@ fn validate_concurrency(n: u8) -> std::result::Result<(), i32> {
     }
 }
 
+/// Layered precedence: CLI explicit > config defaults > compile-time default.
+fn effective_concurrency(cli: Option<u8>, cfg_default: Option<u8>) -> u8 {
+    cli.or(cfg_default).unwrap_or(CONCURRENCY_DEFAULT)
+}
+
+/// Layered precedence: CLI explicit > config defaults > compile-time default.
+fn effective_retry_failed(cli: Option<u32>, cfg_default: Option<u32>) -> u32 {
+    cli.or(cfg_default).unwrap_or(RETRY_FAILED_DEFAULT)
+}
+
 /// Map the CLI `--app` option (absent vs. explicit) to an [`AppSource`].
 fn cli_app_source(app: Option<&str>) -> AppSource {
     match app {
@@ -120,6 +140,7 @@ fn cli_app_source(app: Option<&str>) -> AppSource {
 async fn resolve_sources(args: &InstallArgs) -> Result<(Vec<PerDevice>, u8)> {
     if !args.udid.is_empty() {
         let app = cli_app_source(args.app.as_deref());
+        let retry_failed = effective_retry_failed(args.retry_failed, None);
         let plan = args
             .udid
             .iter()
@@ -128,17 +149,18 @@ async fn resolve_sources(args: &InstallArgs) -> Result<(Vec<PerDevice>, u8)> {
                 app: app.clone(),
                 reboot: !args.no_reboot,
                 reinstall: args.reinstall,
-                retry_failed: args.retry_failed,
+                retry_failed,
                 helper: args.helper.clone(),
                 helper_unverified: args.helper_unverified,
             })
             .collect();
-        return Ok((plan, args.concurrency));
+        return Ok((plan, effective_concurrency(args.concurrency, None)));
     }
 
     if args.all {
         let devices = usbmux::list().await?;
         let app = cli_app_source(args.app.as_deref());
+        let retry_failed = effective_retry_failed(args.retry_failed, None);
         let mut plan = Vec::with_capacity(devices.len());
         for d in devices {
             match d.connection_type {
@@ -147,7 +169,7 @@ async fn resolve_sources(args: &InstallArgs) -> Result<(Vec<PerDevice>, u8)> {
                     app: app.clone(),
                     reboot: !args.no_reboot,
                     reinstall: args.reinstall,
-                    retry_failed: args.retry_failed,
+                    retry_failed,
                     helper: args.helper.clone(),
                     helper_unverified: args.helper_unverified,
                 }),
@@ -158,7 +180,7 @@ async fn resolve_sources(args: &InstallArgs) -> Result<(Vec<PerDevice>, u8)> {
                 }
             }
         }
-        return Ok((plan, args.concurrency));
+        return Ok((plan, effective_concurrency(args.concurrency, None)));
     }
 
     // --config branch (clap guarantees this is the remaining possibility).
@@ -174,15 +196,16 @@ async fn resolve_sources(args: &InstallArgs) -> Result<(Vec<PerDevice>, u8)> {
 
 /// Resolve the batch concurrency when driven by a fleet config.
 ///
-/// Precedence: `defaults.concurrency` from the file overrides the CLI value
-/// when present. Both inputs are individually validated already, but we
-/// re-check the merged value defensively per the Phase 2 brief.
+/// Precedence: `args.concurrency` (CLI explicit) > `defaults.concurrency`
+/// (config file) > `CONCURRENCY_DEFAULT` (compile-time). Both inputs are
+/// individually validated already, but we re-check the merged value
+/// defensively per the Phase 2 brief.
 fn merged_concurrency(
     path: &std::path::Path,
     cfg: &FleetConfig,
-    cli: u8,
+    cli: Option<u8>,
 ) -> std::result::Result<u8, Error> {
-    let merged = cfg.defaults.concurrency.unwrap_or(cli);
+    let merged = effective_concurrency(cli, cfg.defaults.concurrency);
     if (CONCURRENCY_MIN..=CONCURRENCY_MAX).contains(&merged) {
         Ok(merged)
     } else {
@@ -193,12 +216,12 @@ fn merged_concurrency(
     }
 }
 
-/// Layer compile-time defaults ← `[defaults]` ← per-`[[devices]]` entry, then
-/// CLI overrides for fields the CLI exposes unambiguously.
+/// Layer compile-time defaults ← `[defaults]` ← per-`[[devices]]` entry, with
+/// CLI overrides taking precedence over both file layers.
 fn plan_from_config(cfg: &FleetConfig, args: &InstallArgs) -> Vec<PerDevice> {
     let cli_app = args.app.as_deref();
     let cli_force_no_reboot = args.no_reboot;
-    let retry_failed = cfg.defaults.retry_failed.unwrap_or(args.retry_failed);
+    let retry_failed = effective_retry_failed(args.retry_failed, cfg.defaults.retry_failed);
 
     cfg.devices
         .iter()
@@ -519,5 +542,25 @@ mod tests {
     fn validate_concurrency_rejects_zero_and_nine() {
         assert_eq!(validate_concurrency(0), Err(EXIT_CONFIG_FATAL));
         assert_eq!(validate_concurrency(9), Err(EXIT_CONFIG_FATAL));
+    }
+
+    #[test]
+    fn cli_concurrency_beats_defaults() {
+        // CLI explicit > config defaults > compile-time default.
+        assert_eq!(effective_concurrency(Some(6), Some(2)), 6);
+        // Config defaults used only when CLI is None.
+        assert_eq!(effective_concurrency(None, Some(2)), 2);
+        // Compile-time default used when both are None.
+        assert_eq!(effective_concurrency(None, None), CONCURRENCY_DEFAULT);
+    }
+
+    #[test]
+    fn cli_retry_failed_beats_defaults() {
+        // CLI explicit > config defaults > compile-time default.
+        assert_eq!(effective_retry_failed(Some(7), Some(1)), 7);
+        // Config defaults used only when CLI is None.
+        assert_eq!(effective_retry_failed(None, Some(1)), 1);
+        // Compile-time default used when both are None.
+        assert_eq!(effective_retry_failed(None, None), RETRY_FAILED_DEFAULT);
     }
 }

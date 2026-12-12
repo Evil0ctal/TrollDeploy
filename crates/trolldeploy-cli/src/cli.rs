@@ -69,12 +69,20 @@ pub struct InstallArgs {
     pub app: Option<String>,
 
     /// Maximum number of devices to install on at once. Must be in `1..=8`.
-    #[arg(long, default_value_t = 4)]
-    pub concurrency: u8,
+    ///
+    /// Unset means "use the config file's `defaults.concurrency` when
+    /// present, otherwise the compile-time default of 4". An explicit value
+    /// outranks the config so the user can override from the command line.
+    #[arg(long)]
+    pub concurrency: Option<u8>,
 
     /// Number of times to retry a device install after a transport failure.
-    #[arg(long, default_value_t = 2)]
-    pub retry_failed: u32,
+    ///
+    /// Unset means "use the config file's `defaults.retry_failed` when
+    /// present, otherwise the compile-time default of 2". An explicit value
+    /// outranks the config so the user can override from the command line.
+    #[arg(long)]
+    pub retry_failed: Option<u32>,
 
     /// Install even when the probe reports the helper is already present.
     #[arg(long)]

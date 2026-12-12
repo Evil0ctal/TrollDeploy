@@ -223,13 +223,25 @@ jobs:
               sleep 10
             done
           done
-      # Appends copy-paste Homebrew/Scoop snippets (with real SHA256s) to the
-      # release notes. Lives here, not in release-please.yml, because the
-      # assets only exist once this job has uploaded them.
+
+  # Appends copy-paste Homebrew/Scoop snippets (with real SHA256s) to the
+  # release notes. Runs after the release exists and its assets are uploaded.
+  snippets:
+    name: append tap and bucket snippets
+    needs: [build, release]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
       - name: Append tap and bucket snippets to release notes
-        if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
         env:
-          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.build.outputs.tag_name }}
         run: |

@@ -16,6 +16,7 @@ use indicatif::{MultiProgress, ProgressBar, ProgressDrawTarget, ProgressStyle};
 /// Spinner redraw interval.
 const TICK_MS: u64 = 100;
 /// Spinner template: spinner, short UDID, current stage.
+// Keep in sync with SHORT_UDID_LEN in install.rs
 const TEMPLATE: &str = "{spinner} {prefix:7} {msg}";
 
 /// Shared handle over an optional `MultiProgress`.

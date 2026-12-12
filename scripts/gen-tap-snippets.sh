@@ -15,8 +15,11 @@ sha() {
   local f="$DIR/$1"
   if [[ -f "$f.sha256" ]]; then
     awk '{print $1}' "$f.sha256"
-  else
+  elif [[ -f "$f" ]]; then
     (sha256sum "$f" 2>/dev/null || shasum -a 256 "$f") | awk '{print $1}'
+  else
+    echo "error: neither $f.sha256 nor $f found" >&2
+    exit 1
   fi
 }
 

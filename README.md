@@ -36,7 +36,9 @@ Releases are automated with [release-please](https://github.com/googleapis/relea
 4. release-please creates the git tag and a GitHub Release with generated notes.
 5. `release.yml` builds the 4x2 matrix (CLI + GUI for 4 targets) and attaches the artifacts to that Release.
 
-Setup: add a `RELEASE_PLEASE_TOKEN` repository secret (PAT with Contents and Pull requests read/write) so the release PR runs CI and the tag push triggers the build.
+Setup (**required**): create a `RELEASE_PLEASE_TOKEN` repository secret (PAT with `Contents: RW` + `Pull requests: RW`). Without it, release-please cannot open the release PR, and `release.yml` will not trigger on release-please-created tags (GITHUB_TOKEN events do not start workflows).
+
+Note: builds use `cargo build --locked`. If `Cargo.lock` drifts after a release-please version bump, run `cargo update -w` and commit the lockfile to the release PR (follow-up: automate via `extra-files`).
 
 ## Usage
 

@@ -36,7 +36,9 @@ cargo build --release -p trolldeploy-cli
 4. release-please 创建 git 标签以及带有自动生成说明的 GitHub Release。
 5. `release.yml` 构建 4x2 矩阵（4 个目标平台的 CLI + GUI），并将产物附加到该 Release。
 
-配置：需添加仓库密钥 `RELEASE_PLEASE_TOKEN`（具有 Contents 与 Pull requests 读写权限的 PAT），这样发布 PR 才会触发 CI，标签推送才会触发构建。
+配置（**必需**）：创建仓库密钥 `RELEASE_PLEASE_TOKEN`（PAT，需 `Contents: RW` + `Pull requests: RW`）。缺少它时，release-please 无法创建发布 PR，且 `release.yml` 不会在 release-please 创建的标签上触发（GITHUB_TOKEN 产生的事件不会触发工作流）。
+
+注意：构建使用 `cargo build --locked`。若版本号提升后 `Cargo.lock` 不一致，请运行 `cargo update -w` 并将锁文件提交到发布 PR（后续可通过 `extra-files` 自动化）。
 
 ## 使用方法
 

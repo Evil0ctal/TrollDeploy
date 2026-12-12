@@ -3,10 +3,8 @@ name: release
 on:
   push:
     tags: ['v*']
-  # release-please creates the tag/Release with GITHUB_TOKEN, which does not fire
-  # tag-push workflows; the published-release event is the fallback trigger.
-  release:
-    types: [published]
+  # Tags created by release-please only fire this workflow when it runs with a
+  # PAT (RELEASE_PLEASE_TOKEN); GITHUB_TOKEN-created events trigger no workflows.
   # Manual runs: select a v* tag as the ref.
   workflow_dispatch:
 
@@ -79,9 +77,9 @@ jobs:
       # No --locked: release-please bumps the workspace version but not Cargo.lock.
       # TODO: add GUI system deps here when trolldeploy-gui gains eframe/winit
       - name: Build CLI
-        run: cargo build --release -p trolldeploy-cli --target ${{ matrix.target }}
+        run: cargo build --locked --release -p trolldeploy-cli --target ${{ matrix.target }}
       - name: Build GUI
-        run: cargo build --release -p trolldeploy-gui --target ${{ matrix.target }}
+        run: cargo build --locked --release -p trolldeploy-gui --target ${{ matrix.target }}
       - name: Package
         shell: bash
         env:
@@ -121,7 +119,7 @@ jobs:
   release:
     name: publish release
     needs: [build]
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'release' || github.event_name == 'workflow_dispatch'
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     # contents: write is required to create the GitHub release and upload assets.
     permissions:

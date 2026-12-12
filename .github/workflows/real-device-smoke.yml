@@ -1,0 +1,89 @@
+# TEMPLATE: real-device smoke test.
+#
+# Runs only on a self-hosted macOS runner that carries the custom label
+# `trolldeploy-rig` and has at least one paired, unlocked iPhone attached over
+# USB. See "Real-device smoke (self-hosted runner)" in README.md for setup.
+#
+# WARNING: this installs the TrollStore helper on EVERY attached USB device.
+name: Real-device smoke
+
+on:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: install / skip / uninstall guidance
+    runs-on: [self-hosted, macos, trolldeploy-rig]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1  # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2
+
+      - name: Build CLI
+        run: cargo build --release -p trolldeploy-cli
+
+      - name: List devices (expect at least one)
+        id: list
+        run: |
+          set -euo pipefail
+          out="$(./target/release/trolldeploy list)"
+          echo "$out"
+          # Match 40-hex UDIDs and the 8-16 hex form used by newer devices.
+          n="$(grep -Eo '[0-9A-Fa-f]{8}-[0-9A-Fa-f]{16}|[0-9A-Fa-f]{40}' <<<"$out" | sort -u | wc -l | tr -d ' ')"
+          if [ "$n" -lt 1 ]; then
+            echo "::error::no devices attached to the runner"
+            exit 1
+          fi
+          echo "count=$n" >> "$GITHUB_OUTPUT"
+
+      - name: First install (install every device)
+        run: |
+          set -euo pipefail
+          ./target/release/trolldeploy --json install --all --concurrency 2 --no-reboot | tee run.ndjson
+
+      - name: Verify first summary
+        env:
+          N: ${{ steps.list.outputs.count }}
+        run: |
+          set -euo pipefail
+          jq -e --argjson n "$N" -s '
+            [.[] | select(.event == "summary")] | last
+            | .total == $n and (.installed + .skipped) == $n and .failed == 0
+          ' run.ndjson
+
+      - name: Second install (expect everything skipped)
+        env:
+          N: ${{ steps.list.outputs.count }}
+        run: |
+          set -euo pipefail
+          ./target/release/trolldeploy --json install --all --concurrency 2 --no-reboot | tee rerun.ndjson
+          jq -e --argjson n "$N" -s '
+            [.[] | select(.event == "summary")] | last
+            | .total == $n and .skipped == $n and .installed == 0 and .failed == 0
+          ' rerun.ndjson
+
+      - name: Uninstall (expect guidance printed)
+        run: |
+          set -euo pipefail
+          # uninstall only guides; it may exit non-zero, so judge by output.
+          ./target/release/trolldeploy uninstall --all 2>&1 | tee uninstall.txt || true
+          grep -q 'MANUAL-STEP-REQUIRED' uninstall.txt
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: real-device-smoke-logs
+          path: |
+            run.ndjson
+            rerun.ndjson
+            uninstall.txt
+          if-no-files-found: ignore

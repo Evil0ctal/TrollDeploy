@@ -117,6 +117,17 @@ trolldeploy completions --shell zsh > ~/.zfunc/_trolldeploy
 
 Supports `bash`, `zsh`, `fish`, `elvish` and `powershell`.
 
+## Real-device smoke (self-hosted runner)
+
+`.github/workflows/real-device-smoke.yml` is a manually triggered template (`workflow_dispatch` only) that builds the CLI and runs install, re-install (all skipped) and uninstall guidance against real iPhones. It needs a self-hosted runner on a Mac with at least one paired, unlocked iPhone attached over USB. It installs the helper on every attached device.
+
+1. In the repo, open Settings, Actions, Runners, New self-hosted runner, and pick macOS. Follow the download and `./config.sh --url ... --token ...` commands shown there.
+2. When `config.sh` asks for labels, add `trolldeploy-rig` (the workflow targets `[self-hosted, macos, trolldeploy-rig]`). With the GitHub CLI you can fetch a token via `gh api -X POST repos/<owner>/<repo>/actions/runners/registration-token --jq .token`.
+3. Install it as a service with `./svc.sh install && ./svc.sh start`, so it runs under your login session with access to usbmuxd.
+4. Make sure Rust is available, trust the Mac on the iPhone, and keep the phone unlocked. Run the workflow from the Actions tab.
+
+Only run self-hosted runners on private repositories you trust; forks can execute code on your Mac.
+
 ## Configuration
 
 `install --config` reads a TOML fleet file. Unknown fields are rejected and UDIDs must be unique 40-character hex strings. Command-line flags override `[defaults]`.

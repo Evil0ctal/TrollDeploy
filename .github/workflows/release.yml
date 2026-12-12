@@ -12,7 +12,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  # rust-toolchain.toml pins 1.85.0; release builds use stable (installed below)
+  # rust-toolchain.toml pins 1.88.0; release builds use stable (installed below)
   # so that cross-compiled targets added to stable are the ones cargo uses.
   RUSTUP_TOOLCHAIN: stable
 

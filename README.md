@@ -20,7 +20,7 @@ Devices must be connected over USB and already paired ("Trust This Computer"). H
 
 ## Install
 
-There is no tagged release yet, so build from source (Rust 1.85, pinned by `rust-toolchain.toml`):
+There is no tagged release yet, so build from source (Rust 1.88, pinned by `rust-toolchain.toml`):
 
 ```sh
 cargo build --release -p trolldeploy-cli

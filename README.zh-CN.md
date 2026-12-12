@@ -20,7 +20,7 @@ TrollDeploy 支持的 iOS / iPadOS 版本与 opa334/TrollStore helper 一致，�
 
 ## 安装
 
-目前尚未发布正式版本，请从源码构建（Rust 1.85，由 `rust-toolchain.toml` 固定）：
+目前尚未发布正式版本，请从源码构建（Rust 1.88，由 `rust-toolchain.toml` 固定）：
 
 ```sh
 cargo build --release -p trolldeploy-cli

@@ -223,3 +223,18 @@ jobs:
               sleep 10
             done
           done
+      # Appends copy-paste Homebrew/Scoop snippets (with real SHA256s) to the
+      # release notes. Lives here, not in release-please.yml, because the
+      # assets only exist once this job has uploaded them.
+      - name: Append tap and bucket snippets to release notes
+        if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.build.outputs.tag_name }}
+        run: |
+          bash scripts/gen-tap-snippets.sh "$TAG" dist > snippets.md
+          # Re-read the body right before editing; skip if already appended.
+          gh release view "$TAG" --json body --jq .body > body.md
+          if grep -q 'For maintainers' body.md; then exit 0; fi
+          { cat body.md; cat snippets.md; } | gh release edit "$TAG" --notes-file -

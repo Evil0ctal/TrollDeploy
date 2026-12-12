@@ -46,6 +46,14 @@ Publishing to crates.io (setup): the `crates` job in `release.yml` publishes `tr
 Note: builds use `cargo build --locked`. release-please bumps the three workspace crate versions in `Cargo.lock` via `extra-files`; check that `Cargo.lock` is in the diff of each release PR (fallback: `cargo update -w`).
 Release asset names use a short `<os>-<arch>` suffix instead of the Rust target triple, e.g. `trolldeploy-0.1.0-linux-x86_64.tar.gz`, `trolldeploy-gui-0.1.0-macos-aarch64.tar.gz`, `trolldeploy-0.1.0-windows-x86_64.zip` (each with a `.sha256` sidecar). URL pattern: `https://github.com/Evil0ctal/TrollDeploy/releases/download/v<version>/trolldeploy-<version>-<os>-<arch>.<tar.gz|zip>`. Tools that expect target triples (e.g. cargo-binstall) need a `pkg-url` override. Release notes are bilingual (English / 中文): section headings carry Chinese labels and a download/unpack tips block is prepended.
 
+### Homebrew tap and Scoop bucket (MVP)
+
+Each stable release gets a collapsed "For maintainers" section appended to its notes (by the last step of the `release` job in `release.yml`, via `scripts/gen-tap-snippets.sh`). It holds a ready-to-paste Homebrew formula and Scoop manifest with the real URLs and SHA256 values. This is the MVP: there is no automatic push yet, so after creating the repos you copy the snippets over by hand.
+
+- Homebrew: create `Evil0ctal/homebrew-trolldeploy`, commit the formula as `Formula/trolldeploy.rb`, then users run `brew tap Evil0ctal/trolldeploy && brew install trolldeploy`.
+- Scoop: create a bucket repo (e.g. `Evil0ctal/scoop-bucket`), commit the manifest as `bucket/trolldeploy.json`, then users run `scoop bucket add trolldeploy https://github.com/Evil0ctal/scoop-bucket && scoop install trolldeploy`. The manifest includes `checkver`/`autoupdate`, so the bucket's Excavator workflow can bump it automatically.
+
+The files under `dist/` are starter templates only; their versions and hashes go stale once real releases exist.
 
 ## Usage
 

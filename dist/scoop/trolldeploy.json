@@ -9,17 +9,21 @@
             "hash": "PLACEHOLDER"
         }
     },
-    "$comment": "hash is a PLACEHOLDER; replace with the real SHA256 of the release zip before publishing to a bucket.",
+    "extract_dir": "trolldeploy-0.1.0-windows-x86_64",
     "bin": "trolldeploy.exe",
     "checkver": {
-        "url": "https://github.com/Evil0ctal/TrollDeploy/releases",
-        "regex": "/releases/tag/v([\\d.]+)"
+        "github": "https://github.com/Evil0ctal/TrollDeploy"
     },
     "autoupdate": {
         "architecture": {
             "64bit": {
-                "url": "https://github.com/Evil0ctal/TrollDeploy/releases/download/v$version/trolldeploy-$version-windows-x86_64.zip"
+                "url": "https://github.com/Evil0ctal/TrollDeploy/releases/download/v$version/trolldeploy-$version-windows-x86_64.zip",
+                "hash": {
+                    "url": "$url.sha256"
+                }
             }
-        }
-    }
+        },
+        "extract_dir": "trolldeploy-$version-windows-x86_64"
+    },
+    "$comment": "Starter template. The real hash is in the 'For maintainers' section of each GitHub Release notes."
 }

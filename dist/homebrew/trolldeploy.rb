@@ -8,12 +8,20 @@ class Trolldeploy < Formula
   on_macos do
     on_arm do
       url "https://github.com/Evil0ctal/TrollDeploy/releases/download/v0.1.0/trolldeploy-0.1.0-macos-aarch64.tar.gz"
-      # TODO: replaced by the release workflow once it computes the real checksum.
+      # Real hashes: see the 'For maintainers' section of each GitHub Release.
       sha256 "PLACEHOLDER_REPLACED_BY_RELEASE_WORKFLOW"
     end
     on_intel do
       url "https://github.com/Evil0ctal/TrollDeploy/releases/download/v0.1.0/trolldeploy-0.1.0-macos-x86_64.tar.gz"
-      # TODO: replaced by the release workflow once it computes the real checksum.
+      # Real hashes: see the 'For maintainers' section of each GitHub Release.
+      sha256 "PLACEHOLDER_REPLACED_BY_RELEASE_WORKFLOW"
+    end
+  end
+
+  on_linux do
+    on_intel do
+      url "https://github.com/Evil0ctal/TrollDeploy/releases/download/v0.1.0/trolldeploy-0.1.0-linux-x86_64.tar.gz"
+      # Real hashes: see the 'For maintainers' section of each GitHub Release.
       sha256 "PLACEHOLDER_REPLACED_BY_RELEASE_WORKFLOW"
     end
   end
@@ -23,6 +31,6 @@ class Trolldeploy < Formula
   end
 
   test do
-    system "#{bin}/trolldeploy", "list"
+    assert_match version.to_s, shell_output("#{bin}/trolldeploy --version")
   end
 end

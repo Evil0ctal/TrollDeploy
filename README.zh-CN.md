@@ -26,7 +26,17 @@ TrollDeploy 支持的 iOS / iPadOS 版本与 opa334/TrollStore helper 一致，�
 cargo build --release -p trolldeploy-cli
 ```
 
-生成的可执行文件位于 `target/release/trolldeploy`。每次向 `Release` 分支推送代码时，发布工作流会自动在 GitHub Actions 上构建各平台的二进制文件。 每次推送到 `Release` 分支还会自动发布一个标记为预发布（prerelease）的 GitHub Release（标签形如 `v<版本>-dev.<短SHA>`），并附上二进制文件；推送 `v*` 标签则创建正式版（若带 `-` 后缀则为预发布）GitHub Release。
+生成的可执行文件位于 `target/release/trolldeploy`。
+
+发布流程由 [release-please](https://github.com/googleapis/release-please) 自动化：
+
+1. 向 `Release` 分支提交 PR，使用约定式提交（`feat:`、`fix:`、`BREAKING CHANGE`）。
+2. 合并后，release-please 会打开一个 `chore(release)` PR，自动提升版本号并更新 `CHANGELOG.md`。
+3. 审阅并合并该发布 PR。
+4. release-please 创建 git 标签以及带有自动生成说明的 GitHub Release。
+5. `release.yml` 构建 4x2 矩阵（4 个目标平台的 CLI + GUI），并将产物附加到该 Release。
+
+配置：需添加仓库密钥 `RELEASE_PLEASE_TOKEN`（具有 Contents 与 Pull requests 读写权限的 PAT），这样发布 PR 才会触发 CI，标签推送才会触发构建。
 
 ## 使用方法
 

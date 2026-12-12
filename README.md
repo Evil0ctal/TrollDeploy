@@ -26,7 +26,17 @@ There is no tagged release yet, so build from source (Rust 1.88, pinned by `rust
 cargo build --release -p trolldeploy-cli
 ```
 
-The binary is `target/release/trolldeploy`. The release workflow runs automatically on every push to the `Release` branch and builds the platform binaries on GitHub Actions. Every push to `Release` also publishes a GitHub Release marked as a prerelease (tagged `v<version>-dev.<short-sha>`) with the binaries attached, while pushes of a `v*` tag create the stable (or, with a `-` suffix, prerelease) GitHub Release.
+The binary is `target/release/trolldeploy`.
+
+Releases are automated with [release-please](https://github.com/googleapis/release-please):
+
+1. Open a PR to `Release` using conventional commits (`feat:`, `fix:`, `BREAKING CHANGE`).
+2. On merge, release-please opens a `chore(release)` PR that bumps the version and updates `CHANGELOG.md`.
+3. Review and merge that release PR.
+4. release-please creates the git tag and a GitHub Release with generated notes.
+5. `release.yml` builds the 4x2 matrix (CLI + GUI for 4 targets) and attaches the artifacts to that Release.
+
+Setup: add a `RELEASE_PLEASE_TOKEN` repository secret (PAT with Contents and Pull requests read/write) so the release PR runs CI and the tag push triggers the build.
 
 ## Usage
 

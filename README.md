@@ -26,7 +26,7 @@ There is no tagged release yet, so build from source (Rust 1.88, pinned by `rust
 cargo build --release -p trolldeploy-cli
 ```
 
-The binary is `target/release/trolldeploy`. The release workflow runs automatically on every push to the `Release` branch and builds the platform binaries on GitHub Actions. Pushes to `Release` produce build artifacts attached to the workflow run (downloadable from the Actions tab for 90 days), while pushes of a `v*` tag additionally create a public GitHub Release with the same binaries as permanent downloads.
+The binary is `target/release/trolldeploy`. The release workflow runs automatically on every push to the `Release` branch and builds the platform binaries on GitHub Actions. Every push to `Release` also publishes a GitHub Release marked as a prerelease (tagged `v<version>-dev.<short-sha>`) with the binaries attached, while pushes of a `v*` tag create the stable (or, with a `-` suffix, prerelease) GitHub Release.
 
 ## Usage
 

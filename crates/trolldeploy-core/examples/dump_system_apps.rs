@@ -7,7 +7,9 @@ use trolldeploy_core::transport::usbmux;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let udid = std::env::args().nth(1).ok_or("usage: dump_system_apps <udid>")?;
+    let udid = std::env::args()
+        .nth(1)
+        .ok_or("usage: dump_system_apps <udid>")?;
     let handle = usbmux::connect(&udid).await?;
     let apps = installation_proxy::list_system_apps(&handle).await?;
     println!("found {} system apps on {udid}:", apps.len());

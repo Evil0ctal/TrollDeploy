@@ -12,10 +12,8 @@
 //! signal upstream intentionally triggers to tear the service down once
 //! the bundle has been applied, and is therefore treated as success.
 
+use idevice::services::mobilebackup2::{FsBackupDelegate, MobileBackup2Client, RestoreOptions};
 use idevice::IdeviceService;
-use idevice::services::mobilebackup2::{
-    FsBackupDelegate, MobileBackup2Client, RestoreOptions,
-};
 
 use crate::backup::bundle::Backup;
 use crate::error::{Error, Result};
@@ -63,7 +61,9 @@ pub fn classify_error(msg: &str) -> Result<()> {
 /// When the key is absent we fall back to a synthetic marker so the
 /// classifier still has something to match against.
 fn error_description(dict: &plist::Dictionary) -> Option<String> {
-    let code = dict.get("ErrorCode").and_then(plist::Value::as_unsigned_integer);
+    let code = dict
+        .get("ErrorCode")
+        .and_then(plist::Value::as_unsigned_integer);
     let is_err = code.is_some_and(|c| c != 0);
     if !is_err {
         return None;
@@ -72,7 +72,12 @@ fn error_description(dict: &plist::Dictionary) -> Option<String> {
         .get("ErrorDescription")
         .and_then(plist::Value::as_string)
         .map_or_else(
-            || format!("mobilebackup2 restore failed with ErrorCode {}", code.unwrap_or(0)),
+            || {
+                format!(
+                    "mobilebackup2 restore failed with ErrorCode {}",
+                    code.unwrap_or(0)
+                )
+            },
             str::to_owned,
         );
     Some(desc)

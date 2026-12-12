@@ -11,7 +11,12 @@ fn trollstore_helper_writes_sparse_bundle() {
     let tmp = tempfile::tempdir().unwrap();
     let b = Backup::trollstore_helper(b"helper-body", "Tips.app", "DEAD-BEEF");
     b.write_to_directory(tmp.path()).unwrap();
-    for name in ["Manifest.mbdb", "Status.plist", "Manifest.plist", "Info.plist"] {
+    for name in [
+        "Manifest.mbdb",
+        "Status.plist",
+        "Manifest.plist",
+        "Info.plist",
+    ] {
         assert!(tmp.path().join(name).exists(), "{name} missing");
     }
     // The helper content must land in a sha1(domain+"-"+path)-named file.

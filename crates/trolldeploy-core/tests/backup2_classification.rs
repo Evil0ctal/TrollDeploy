@@ -16,8 +16,5 @@ fn crash_on_purpose_is_ok() {
 
 #[test]
 fn unknown_bubbles_as_transport() {
-    assert!(matches!(
-        classify_error("ENOENT"),
-        Err(Error::Transport(_))
-    ));
+    assert!(matches!(classify_error("ENOENT"), Err(Error::Transport(_))));
 }

@@ -85,6 +85,8 @@ async fn install_one(udid: &str, args: &InstallArgs) -> Result<DeviceOutcome> {
     }
 
     let apps = installation_proxy::list_system_apps(&handle).await?;
+    // Migrated to resolve_target in a later task (2.5).
+    #[allow(deprecated)]
     let app = installation_proxy::resolve_removable(&apps, &args.app)?;
 
     let helper =

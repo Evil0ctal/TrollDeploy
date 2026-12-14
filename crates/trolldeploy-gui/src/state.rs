@@ -209,6 +209,9 @@ pub struct AppState {
     /// Terminal outcomes for the current or most-recent batch, in arrival
     /// order; the UI may sort by UDID at render time.
     pub batch_log: Vec<BatchResult>,
+    #[allow(dead_code)]
+    /// Saved Wi-Fi networks (metadata only; secrets stay in the keychain).
+    pub saved_wifi: Vec<crate::wifi_store::SavedWifiMeta>,
 }
 
 impl AppState {

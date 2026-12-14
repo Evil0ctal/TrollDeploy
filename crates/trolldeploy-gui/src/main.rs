@@ -17,6 +17,7 @@ mod doctor_panel;
 mod fonts;
 mod settings;
 mod state;
+mod wifi_store;
 mod workers;
 
 use eframe::egui;

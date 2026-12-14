@@ -74,7 +74,10 @@ impl WifiStore {
     /// Production store: OS keychain + `config_dir()/wifi_networks.toml`.
     pub fn new() -> Result<Self> {
         let dir = config_dir().ok_or_else(|| anyhow!("no config directory available"))?;
-        Ok(Self::with_parts(dir.join(FILE_NAME), Box::new(KeyringStore)))
+        Ok(Self::with_parts(
+            dir.join(FILE_NAME),
+            Box::new(KeyringStore),
+        ))
     }
 
     /// Store with an explicit metadata path and secret backend.
@@ -89,8 +92,8 @@ impl WifiStore {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => return Err(e).with_context(|| format!("reading {}", self.path.display())),
         };
-        let file: MetaFile = toml::from_str(&text)
-            .with_context(|| format!("parsing {}", self.path.display()))?;
+        let file: MetaFile =
+            toml::from_str(&text).with_context(|| format!("parsing {}", self.path.display()))?;
         file.networks
             .into_iter()
             .map(|e| {
@@ -117,8 +120,7 @@ impl WifiStore {
                 .with_context(|| format!("creating {}", parent.display()))?;
         }
         let text = toml::to_string_pretty(&file).context("serializing Wi-Fi networks")?;
-        std::fs::write(&self.path, text)
-            .with_context(|| format!("writing {}", self.path.display()))
+        std::fs::write(&self.path, text).with_context(|| format!("writing {}", self.path.display()))
     }
 
     /// All saved networks (metadata only).
@@ -219,7 +221,10 @@ mod tests {
     }
 
     fn home() -> SavedWifiMeta {
-        SavedWifiMeta { ssid: "Home".into(), encryption: WifiEncryption::Wpa2 }
+        SavedWifiMeta {
+            ssid: "Home".into(),
+            encryption: WifiEncryption::Wpa2,
+        }
     }
 
     #[test]
@@ -238,7 +243,13 @@ mod tests {
         assert!(store.list().unwrap().is_empty());
         store.add(home(), "a").unwrap();
         store
-            .add(SavedWifiMeta { ssid: "Cafe".into(), encryption: WifiEncryption::None }, "")
+            .add(
+                SavedWifiMeta {
+                    ssid: "Cafe".into(),
+                    encryption: WifiEncryption::None,
+                },
+                "",
+            )
             .unwrap();
         store.add(home(), "b").unwrap(); // replace, no duplicate
         let list = store.list().unwrap();
@@ -277,9 +288,13 @@ mod tests {
         // A secret written the CLI way (seed only, no GUI add) must be found
         // by the GUI store through the same account. Write metadata only,
         // so `add` cannot overwrite the seeded secret.
-        mem.set(&keychain_account_for_ssid("Cafe"), "seeded-by-cli").unwrap();
+        mem.set(&keychain_account_for_ssid("Cafe"), "seeded-by-cli")
+            .unwrap();
         let mut metas = store.list().unwrap();
-        metas.push(SavedWifiMeta { ssid: "Cafe".into(), encryption: WifiEncryption::Wpa });
+        metas.push(SavedWifiMeta {
+            ssid: "Cafe".into(),
+            encryption: WifiEncryption::Wpa,
+        });
         store.save(&metas).unwrap();
         assert_eq!(
             store.resolve("Cafe").unwrap().password.as_deref(),
@@ -302,9 +317,15 @@ mod tests {
     fn real_keyring_roundtrip() {
         let dir = tempfile::tempdir().unwrap();
         let store = WifiStore::with_parts(dir.path().join(FILE_NAME), Box::new(KeyringStore));
-        let meta = SavedWifiMeta { ssid: "td-test-ssid".into(), encryption: WifiEncryption::Wpa2 };
+        let meta = SavedWifiMeta {
+            ssid: "td-test-ssid".into(),
+            encryption: WifiEncryption::Wpa2,
+        };
         store.add(meta, "pw").unwrap();
-        assert_eq!(store.resolve("td-test-ssid").unwrap().password.as_deref(), Some("pw"));
+        assert_eq!(
+            store.resolve("td-test-ssid").unwrap().password.as_deref(),
+            Some("pw")
+        );
         store.remove("td-test-ssid").unwrap();
     }
 }

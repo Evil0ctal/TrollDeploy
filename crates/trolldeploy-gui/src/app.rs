@@ -17,6 +17,7 @@ use crate::action_panel::{self, ActionPressed};
 use crate::device_panel;
 use crate::doctor_panel;
 use crate::fonts;
+use crate::provision_panel::{ProvisionPanel, StubProvisionWorker};
 use crate::settings::{self, GuiSettings, CONCURRENCY_MAX, CONCURRENCY_MIN};
 use crate::state::{AppState, BatchKind, RunState, UiEvent};
 use crate::workers::{self, JobGate, Notifier};
@@ -27,6 +28,7 @@ enum CentralTab {
     #[default]
     Actions,
     Doctor,
+    Provision,
 }
 
 const POLL_INTERVAL_MS: u64 = 2000;
@@ -46,6 +48,7 @@ pub struct App {
     settings: GuiSettings,
     settings_open: bool,
     central_tab: CentralTab,
+    provision_panel: ProvisionPanel,
     /// UDIDs whose lockdownd detail we have already requested in this
     /// session; keeps us from spamming lockdownd every 2-second poll.
     probed_udids: std::collections::HashSet<String>,
@@ -72,6 +75,7 @@ impl App {
             settings: settings::load(),
             settings_open: false,
             central_tab: CentralTab::default(),
+            provision_panel: ProvisionPanel::default(),
             probed_udids: std::collections::HashSet::new(),
         }
     }
@@ -335,6 +339,7 @@ impl eframe::App for App {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.central_tab, CentralTab::Actions, "Actions");
                 ui.selectable_value(&mut self.central_tab, CentralTab::Doctor, "Doctor");
+                ui.selectable_value(&mut self.central_tab, CentralTab::Provision, "Provision");
             });
         });
 
@@ -342,6 +347,10 @@ impl eframe::App for App {
             CentralTab::Actions => {
                 let pressed = action_panel::show(ui, &self.state);
                 self.handle_action(pressed);
+            }
+            CentralTab::Provision => {
+                self.provision_panel
+                    .render(ui, &mut self.state, &StubProvisionWorker);
             }
             CentralTab::Doctor => {
                 let pressed =

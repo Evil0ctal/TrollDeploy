@@ -12,6 +12,10 @@ use std::time::{Duration, Instant};
 use trolldeploy_core::doctor::CheckRecord;
 use trolldeploy_core::transport::usbmux::{ConnectionType, DeviceInfo};
 
+use crate::provision_panel::{
+    apply_event as apply_provision_event, ProvisionEvent, ProvisionState,
+};
+
 /// Per-run status of the right pane's install/uninstall flow.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub enum RunState {
@@ -162,6 +166,9 @@ pub enum UiEvent {
     BatchItemDone(BatchResult),
     /// The batch finished all its work (success or partial).
     BatchFinished,
+    #[allow(dead_code)] // emitted by the Task 16 worker
+    /// Provision-flow event (emitted by the provision worker).
+    Provision(ProvisionEvent),
 }
 
 /// Upper bound on the log buffer per device, in lines.
@@ -209,7 +216,8 @@ pub struct AppState {
     /// Terminal outcomes for the current or most-recent batch, in arrival
     /// order; the UI may sort by UDID at render time.
     pub batch_log: Vec<BatchResult>,
-    #[allow(dead_code)]
+    /// Provision panel flow state.
+    pub provision: ProvisionState,
     /// Saved Wi-Fi networks (metadata only; secrets stay in the keychain).
     pub saved_wifi: Vec<crate::wifi_store::SavedWifiMeta>,
 }
@@ -298,6 +306,7 @@ impl AppState {
             UiEvent::BatchFinished => {
                 self.batch_running = false;
             }
+            UiEvent::Provision(ev) => apply_provision_event(&mut self.provision, ev),
         }
     }
 

@@ -105,6 +105,40 @@ trolldeploy completions --shell zsh > ~/.zfunc/_trolldeploy
 
 Supports `bash`, `zsh`, `fish`, `elvish` and `powershell`.
 
+## Provision a fresh device (supervise)
+
+`trolldeploy provision` sets up a brand-new or factory-fresh iOS device (not yet activated, still at the Setup Assistant "Hello" screen) over USB: it activates the device, supervises it, joins your Wi-Fi, defers iOS software updates and installs the TrollStore helper, with minimal interaction.
+
+It is a two-stage flow and needs exactly one tap on the device. It is not zero-tap and not fully hands-off.
+
+1. **Stage A:** run the command below. It activates and supervises the device, pushes the Wi-Fi and update-deferral profiles, sets language and time, then reboots the device.
+
+   ```sh
+   trolldeploy provision <udid> --wifi-ssid <SSID> --i-understand-supervise-banner
+   ```
+
+2. **One tap on the device:** at the Wi-Fi screen, tap "Next" / "Continue" once. The device then reaches the Home screen.
+3. **Stage B:** run the command below. It installs the helper and verifies that it landed.
+
+   ```sh
+   trolldeploy provision --resume <udid>
+   ```
+
+The Wi-Fi password is read from the OS keychain, or from `--wifi-password-file <path>`. Use `--no-wifi` to skip the Wi-Fi profile. `--defer-updates-days <N>` sets the deferral period (default 90; `0` pushes no deferral profile).
+
+**GUI:** open the Provision panel, pick the device and the Wi-Fi network, tick the consent checkbox and click Provision. After the one tap on the device, click Continue.
+
+**Read before you provision:**
+
+- Supervising leaves a permanent "Supervised by your organization" banner in Settings. It can be removed only by a factory erase, and erasing also wipes the helper. There is no in-place "un-supervise".
+- This is local supervision (like Apple Configurator). It is not MDM or ABM enrollment.
+- "Defer updates" defers iOS software updates for up to 90 days. It does not disable automatic updates or change any update toggle.
+- It does not set auto-lock to "Never".
+- Fresh, un-activated devices only. A pre-flight check refuses any device that is already set up or already supervised; it never erases a device to proceed.
+- Explicit consent to the banner is required: pass `--i-understand-supervise-banner` (the GUI has a consent checkbox).
+- Supported range: iOS 15.2 to 17.0.x, the same window as the TrollStore helper. iOS 18 and later are not supported.
+- Validated on a real device running iOS 15.8.x. Other versions in the window are expected to work but have not been validated; see [Supported devices](#supported-devices).
+
 ## Real-device smoke (self-hosted runner)
 
 `.github/workflows/real-device-smoke.yml` is a manually triggered template (`workflow_dispatch` only) that builds the CLI and runs install, re-install (all skipped) and uninstall guidance against real iPhones. It needs a self-hosted runner on a Mac with at least one paired, unlocked iPhone attached over USB. It installs the helper on every attached device.

@@ -713,6 +713,29 @@ impl InstallSink<'_> {
                 // output surface stable.
                 self.stage("rebooting device");
             }
+            InstallEvent::RestoreVerified {
+                bundle_name,
+                confirmed,
+            } => {
+                if confirmed {
+                    self.stage("verified helper landed");
+                    log_plain(
+                        self.ctx,
+                        self.batch_mode,
+                        self.udid,
+                        &format!("verified: helper is present in {bundle_name}"),
+                    );
+                } else {
+                    log_persistent(
+                        self.ctx,
+                        self.batch_mode,
+                        self.udid,
+                        &format!(
+                            "warning: could not confirm the helper landed in {bundle_name}; proceeding"
+                        ),
+                    );
+                }
+            }
         }
     }
 }

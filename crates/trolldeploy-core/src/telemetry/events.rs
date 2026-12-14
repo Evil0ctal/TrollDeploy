@@ -222,6 +222,7 @@ pub fn classify_error(e: &Error) -> &'static str {
         | Error::AppNotRemovable { .. }
         | Error::AppListUnavailable => "app",
         Error::HelperMismatch { .. } => "helper",
+        Error::RestoreNotApplied { .. } => "restore",
         Error::Io(_) => "io",
         Error::Http(_) => "http",
         Error::Plist(_) => "plist",

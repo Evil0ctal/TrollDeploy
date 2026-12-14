@@ -23,13 +23,15 @@
 //! callers wrap it as needed (see `trolldeploy-cli` for the retry curve
 //! and `trolldeploy-gui` for interactive single-device use).
 
+use std::future::Future;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use crate::backup::bundle::Backup;
 use crate::error::{Error, Result};
 use crate::helper;
-use crate::helper::probe;
-use crate::transport::installation_proxy::{self, AppSource};
+use crate::helper::probe::{self, ProbeVerdict};
+use crate::transport::installation_proxy::{self, AppSource, SystemApp};
 use crate::transport::lockdown::PairState;
 use crate::transport::usbmux::DeviceHandle;
 use crate::transport::{backup2, diagnostics, lockdown, usbmux};
@@ -78,6 +80,15 @@ pub enum InstallEvent {
     RestoreComplete,
     /// About to request a reboot via `diagnostics_relay`.
     Rebooting,
+    /// Post-restore verification result for the target container.
+    ///
+    /// `confirmed` is true only when the container positively holds the helper
+    /// (a non-stock bundle id). When false the restore could not be positively
+    /// confirmed — an unclassifiable slot, or (on a no-reboot run) a stock
+    /// reading that pre-reboot `installd` timing makes non-authoritative — but
+    /// the pipeline did not fail. A confirmed-stock reading after a reboot does
+    /// not reach here; it surfaces as [`Error::RestoreNotApplied`].
+    RestoreVerified { bundle_name: String, confirmed: bool },
 }
 
 /// Terminal outcome of one pipeline attempt.
@@ -174,10 +185,285 @@ where
     backup2::restore_sparse(&handle, &backup).await?;
     on_event(InstallEvent::RestoreComplete);
 
-    if opts.reboot {
+    // Resolved-slot identity, captured before the (possible) reboot tears
+    // down `handle`.
+    let container_uuid = app.container_uuid.clone();
+    let bundle_name = app.bundle_name.clone();
+
+    // The `crash_on_purpose` canary that makes `restore_sparse` return `Ok`
+    // proves only that the backup service tore down — NOT that the helper
+    // landed. Re-enumerate the target container and confirm the overwrite.
+    // The only path to `RestoreNotApplied` is a successful re-enumeration that
+    // reads the stock app still in place after a reboot; a failed
+    // re-enumeration propagates as its own transport error, never a false
+    // "stock".
+    let outcome = if opts.reboot {
         on_event(InstallEvent::Rebooting);
         diagnostics::restart(&handle).await?;
+        // The reboot killed `handle`. Reconnect from the udid (the same path
+        // this function opened originally), tolerate the device being briefly
+        // offline, then wait for the install vector to reappear before
+        // re-classifying. Post-reboot `installd` reflects the overwrite, so a
+        // stock reading here is authoritative.
+        //
+        // P5 seam: Stage B also reconnects post-reboot and runs this readiness
+        // wait. When P5 lands, this reconnect+wait block should share Stage B's
+        // reconnect rather than duplicate it; `verify_restore_landed` stays the
+        // stable verification unit regardless of how the list is fetched.
+        let wait_slot = bundle_name.clone();
+        verify_restore_landed(&container_uuid, true, || async move {
+            let fresh = reconnect(udid, VERIFY_RECONNECT_ATTEMPTS, VERIFY_RECONNECT_DELAY).await?;
+            installation_proxy::wait_for_candidate(&fresh, Some(wait_slot), VERIFY_READY_CEILING)
+                .await?;
+            installation_proxy::list_system_apps(&fresh).await
+        })
+        .await?
+    } else {
+        // No reboot: verify on the still-live handle. Pre-reboot `installd`
+        // timing is validated on-device in P6, so a stock reading here is
+        // reported as unverified, never a hard `RestoreNotApplied`.
+        verify_restore_landed(&container_uuid, false, || {
+            installation_proxy::list_system_apps(&handle)
+        })
+        .await?
+    };
+
+    on_event(InstallEvent::RestoreVerified {
+        bundle_name: bundle_name.clone(),
+        confirmed: outcome == VerifyOutcome::Verified,
+    });
+    verify_result(outcome, &bundle_name)
+}
+
+/// How many times the post-reboot usbmux reconnect is retried.
+const VERIFY_RECONNECT_ATTEMPTS: u32 = 30;
+/// Backoff between post-reboot reconnect attempts.
+const VERIFY_RECONNECT_DELAY: Duration = Duration::from_secs(2);
+/// Readiness-wait ceiling for the install vector to reappear post-reboot.
+const VERIFY_READY_CEILING: u32 = 60;
+
+/// Result of the post-restore verification step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VerifyOutcome {
+    /// The target container positively holds the helper (a non-stock id).
+    Verified,
+    /// Could not positively confirm, but not a confirmed regression — proceed.
+    Unverified,
+    /// The target container confirmedly still holds the stock app.
+    NotApplied,
+}
+
+/// Map a container verdict to a verify outcome.
+///
+/// `authoritative` is true only when the reading can be trusted as final —
+/// i.e. after a reboot, where `installd` reflects the sparse-restore
+/// overwrite. A pre-reboot (no-reboot) reading is *not* authoritative — the
+/// timing is validated on-device in P6 — so a stock reading there is reported
+/// as [`VerifyOutcome::Unverified`] rather than a hard failure, to avoid
+/// false-negativing an install that simply is not reflected yet.
+///
+/// Only a confirmed-stock reading *after a reboot* is a hard
+/// [`VerifyOutcome::NotApplied`]. An ambiguous slot (missing container, no
+/// bundle id, or a slot outside the known stock table — e.g. an explicit
+/// `--app`) is never a hard failure, so a genuinely-working install over an
+/// unrecognised slot is not regressed.
+fn verify_outcome(verdict: ProbeVerdict, authoritative: bool) -> VerifyOutcome {
+    match verdict {
+        ProbeVerdict::AlreadyInstalled => VerifyOutcome::Verified,
+        // Only a stock reading *after a reboot* is authoritative enough to
+        // hard-fail; pre-reboot timing is validated on-device in P6.
+        ProbeVerdict::NotInstalled if authoritative => VerifyOutcome::NotApplied,
+        // Stock pre-reboot, or an unclassifiable slot (missing container, no
+        // bundle id, or a slot outside the known stock table — e.g. an
+        // explicit `--app`): never a hard failure, so a genuinely-working
+        // install is not regressed.
+        ProbeVerdict::NotInstalled | ProbeVerdict::Ambiguous => VerifyOutcome::Unverified,
+    }
+}
+
+/// Translate a [`VerifyOutcome`] into the pipeline's terminal result.
+fn verify_result(outcome: VerifyOutcome, bundle_name: &str) -> Result<PipelineOutcome> {
+    match outcome {
+        VerifyOutcome::Verified | VerifyOutcome::Unverified => Ok(PipelineOutcome::Installed),
+        VerifyOutcome::NotApplied => Err(Error::RestoreNotApplied {
+            bundle_name: bundle_name.to_owned(),
+        }),
+    }
+}
+
+/// Re-enumerate the device and decide whether the helper landed in
+/// `container_uuid`.
+///
+/// `reenumerate` is the injection seam: in production it reconnects (reboot
+/// path) or reuses the live handle (no-reboot path) and returns the
+/// post-restore system-app list; tests feed a canned list with no device, no
+/// reconnect and no sleep. A failure *inside* `reenumerate` (e.g. the device
+/// never came back) propagates as that error — it is never silently read as
+/// "stock", so the only path to [`VerifyOutcome::NotApplied`] is a successful
+/// enumeration that confirms the stock app is still in place.
+async fn verify_restore_landed<F, Fut>(
+    container_uuid: &str,
+    authoritative: bool,
+    reenumerate: F,
+) -> Result<VerifyOutcome>
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = Result<Vec<SystemApp>>>,
+{
+    let apps = reenumerate().await?;
+    Ok(verify_outcome(
+        probe::classify(&apps, container_uuid),
+        authoritative,
+    ))
+}
+
+/// Reopen a usbmux session, tolerating the device being briefly unavailable
+/// (e.g. mid-reboot). Bounded by `attempts`, with `delay` between tries.
+///
+/// # Errors
+/// The last connect error once `attempts` are exhausted.
+async fn reconnect(udid: &str, attempts: u32, delay: Duration) -> Result<DeviceHandle> {
+    debug_assert!(attempts >= 1, "attempts must be at least 1");
+    let mut last = Error::Transport("reconnect: no attempts made".to_owned());
+    for attempt in 1..=attempts {
+        match usbmux::connect(udid).await {
+            Ok(h) => return Ok(h),
+            Err(e) => {
+                last = e;
+                if attempt < attempts {
+                    tokio::time::sleep(delay).await;
+                }
+            }
+        }
+    }
+    Err(last)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::{
+        verify_outcome, verify_restore_landed, verify_result, PipelineOutcome, ProbeVerdict,
+        SystemApp, VerifyOutcome,
+    };
+    use crate::error::Error;
+
+    const U: &str = "11111111-1111-1111-1111-111111111111";
+    const HELPER_ID: &str = "com.opa334.trollstorepersistencehelper";
+
+    fn app(uuid: &str, name: &str, bundle_id: &str) -> SystemApp {
+        SystemApp {
+            bundle_name: format!("{name}.app"),
+            path: PathBuf::from(format!(
+                "/private/var/containers/Bundle/Application/{uuid}/{name}.app"
+            )),
+            container_uuid: uuid.into(),
+            bundle_identifier: Some(bundle_id.into()),
+        }
     }
 
-    Ok(PipelineOutcome::Installed)
+    /// The target container still holds stock Tips (a canary "success" that
+    /// never overwrote the slot).
+    fn stock_tips() -> Vec<SystemApp> {
+        vec![app(U, "Tips", "com.apple.tips")]
+    }
+
+    /// The target container now holds the helper (a restore that landed).
+    fn helper_tips() -> Vec<SystemApp> {
+        vec![app(U, "Tips", HELPER_ID)]
+    }
+
+    // --- pure outcome table -------------------------------------------------
+
+    #[test]
+    fn helper_present_is_verified_regardless_of_reboot() {
+        assert_eq!(
+            verify_outcome(ProbeVerdict::AlreadyInstalled, true),
+            VerifyOutcome::Verified
+        );
+        assert_eq!(
+            verify_outcome(ProbeVerdict::AlreadyInstalled, false),
+            VerifyOutcome::Verified
+        );
+    }
+
+    #[test]
+    fn stock_after_reboot_is_not_applied() {
+        assert_eq!(
+            verify_outcome(ProbeVerdict::NotInstalled, true),
+            VerifyOutcome::NotApplied
+        );
+    }
+
+    #[test]
+    fn stock_without_reboot_is_unverified_not_failure() {
+        // Pre-reboot installd timing is unknown (validated on-device in P6);
+        // a stock reading must not hard-fail a possibly-working install.
+        assert_eq!(
+            verify_outcome(ProbeVerdict::NotInstalled, false),
+            VerifyOutcome::Unverified
+        );
+    }
+
+    #[test]
+    fn ambiguous_is_unverified_either_way() {
+        assert_eq!(
+            verify_outcome(ProbeVerdict::Ambiguous, true),
+            VerifyOutcome::Unverified
+        );
+        assert_eq!(
+            verify_outcome(ProbeVerdict::Ambiguous, false),
+            VerifyOutcome::Unverified
+        );
+    }
+
+    // --- re-enumeration seam (the install_one verify branch) ----------------
+
+    #[tokio::test]
+    async fn canary_ok_but_container_stock_after_reboot_is_restore_not_applied() {
+        // Mirrors install_one's reboot path: restore "succeeded" (canary) yet
+        // the slot is still stock → RestoreNotApplied, not Installed.
+        let outcome = verify_restore_landed(U, true, || async { Ok(stock_tips()) })
+            .await
+            .expect("verification itself must not error on a readable list");
+        assert_eq!(outcome, VerifyOutcome::NotApplied);
+        assert!(matches!(
+            verify_result(outcome, "Tips.app"),
+            Err(Error::RestoreNotApplied { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn restore_that_lands_after_reboot_is_installed() {
+        let outcome = verify_restore_landed(U, true, || async { Ok(helper_tips()) })
+            .await
+            .unwrap();
+        assert_eq!(outcome, VerifyOutcome::Verified);
+        assert!(matches!(
+            verify_result(outcome, "Tips.app"),
+            Ok(PipelineOutcome::Installed)
+        ));
+    }
+
+    #[tokio::test]
+    async fn no_reboot_stock_container_does_not_hard_fail() {
+        let outcome = verify_restore_landed(U, false, || async { Ok(stock_tips()) })
+            .await
+            .unwrap();
+        assert_eq!(outcome, VerifyOutcome::Unverified);
+        assert!(matches!(
+            verify_result(outcome, "Tips.app"),
+            Ok(PipelineOutcome::Installed)
+        ));
+    }
+
+    #[tokio::test]
+    async fn reenumeration_error_propagates_and_is_not_misread_as_stock() {
+        // A failed post-restore browse (e.g. the device never came back) must
+        // surface as its own error, never as a false RestoreNotApplied.
+        let res =
+            verify_restore_landed(U, true, || async { Err(Error::AppListUnavailable) }).await;
+        assert!(matches!(res, Err(Error::AppListUnavailable)));
+    }
 }

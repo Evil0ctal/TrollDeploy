@@ -197,6 +197,14 @@ pub fn format_install_event(ev: &InstallEvent) -> String {
         InstallEvent::RestoreStart => "[restore] sending sparse MobileBackup2".to_string(),
         InstallEvent::RestoreComplete => "[restore] device accepted restore".to_string(),
         InstallEvent::Rebooting => "[reboot] requested device restart".to_string(),
+        InstallEvent::RestoreVerified {
+            bundle_name,
+            confirmed: true,
+        } => format!("[verify] helper confirmed in {bundle_name}"),
+        InstallEvent::RestoreVerified {
+            bundle_name,
+            confirmed: false,
+        } => format!("[verify] could not confirm helper in {bundle_name}; proceeding"),
     }
 }
 

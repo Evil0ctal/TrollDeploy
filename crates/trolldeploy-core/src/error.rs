@@ -44,6 +44,10 @@ pub enum Error {
     AppListUnavailable,
     #[error("Find My must be disabled before restore")]
     FindMyEnabled,
+    #[error(
+        "sparse restore completed but {bundle_name} still holds the stock app; the helper did not land"
+    )]
+    RestoreNotApplied { bundle_name: String },
     #[error("helper SHA-256 mismatch: expected {expected_sha256}, got {got_sha256}")]
     HelperMismatch {
         expected_sha256: String,
@@ -70,6 +74,9 @@ impl Error {
             ),
             Error::FindMyEnabled => Some(
                 "Settings → [Your Name] → Find My → Find My iPhone → Off. Then unplug and replug the device.",
+            ),
+            Error::RestoreNotApplied { .. } => Some(
+                "The restore reported success but the target app is still stock. Re-run with --reinstall; if it keeps failing, reboot the device and retry, or pick a different install vector with --app.",
             ),
             Error::AppNotFound { .. } => Some(
                 "Pass --app with an app from the available list, or let the default fallback chain pick one.",

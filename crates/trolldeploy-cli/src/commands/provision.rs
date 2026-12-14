@@ -10,7 +10,7 @@ use clap::{Args, ValueEnum};
 use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
 use trolldeploy_core::transport::usbmux;
 use trolldeploy_provision::albert::AlbertEndpoints;
-use trolldeploy_provision::backend::{RealBackend, UsbmuxdAddr};
+use trolldeploy_provision::backend::{connect_provider, RealBackend};
 use trolldeploy_provision::supervise::{
     provision_stage_a, provision_stage_b, ProvisionConfig, ProvisionEnv, ProvisionReport,
     ProvisionStage,
@@ -274,17 +274,7 @@ async fn run_stage_a(
     org: &str,
 ) -> Result<ProvisionReport, ProvisionError> {
     let identity = SupervisionIdentity::load_or_create(&mut KeyringStore, org, SigAlg::default())?;
-    let addr = UsbmuxdAddr::from_env_var()
-        .map_err(|e| ProvisionError::Idevice(format!("invalid USBMUXD_SOCKET_ADDRESS: {e}")))?;
-    let mut conn = addr
-        .connect(0)
-        .await
-        .map_err(|e| ProvisionError::Idevice(format!("cannot reach usbmuxd: {e}")))?;
-    let dev = conn
-        .get_device(udid)
-        .await
-        .map_err(|e| ProvisionError::Idevice(format!("device {udid} not found: {e}")))?;
-    let provider = dev.to_provider(addr, "trolldeploy-provision");
+    let provider = connect_provider(udid).await?;
     let mut backend = RealBackend::new(&provider);
     let mut session = backend.session(udid);
     provision_stage_a(
@@ -304,17 +294,7 @@ async fn run_stage_b(
     udid: &str,
     config: ProvisionConfig,
 ) -> Result<ProvisionReport, ProvisionError> {
-    let addr = UsbmuxdAddr::from_env_var()
-        .map_err(|e| ProvisionError::Idevice(format!("invalid USBMUXD_SOCKET_ADDRESS: {e}")))?;
-    let mut conn = addr
-        .connect(0)
-        .await
-        .map_err(|e| ProvisionError::Idevice(format!("cannot reach usbmuxd: {e}")))?;
-    let dev = conn
-        .get_device(udid)
-        .await
-        .map_err(|e| ProvisionError::Idevice(format!("device {udid} not found: {e}")))?;
-    let provider = dev.to_provider(addr, "trolldeploy-provision");
+    let provider = connect_provider(udid).await?;
     let mut backend = RealBackend::new(&provider);
     let mut session = backend.session(udid);
     provision_stage_b(&mut session, config, ProvisionEnv::production(), make_progress()).await
@@ -391,10 +371,9 @@ Home, then run `trolldeploy provision --resume {udid}` to install the helper."
             0
         }
         Err(e) => {
+            // The error Display already carries any recovery instruction (e.g. the
+            // one-tap Setup Assistant hint); no second, differently-worded copy here.
             eprintln!("error: {e}");
-            if matches!(e, ProvisionError::McInstallUnavailableAtSetupBuddy(_)) {
-                eprintln!("hint: tap past the first Setup Buddy screen (\"Set Up Manually\") once, then re-run.");
-            }
             exit_code_for(&e)
         }
     }

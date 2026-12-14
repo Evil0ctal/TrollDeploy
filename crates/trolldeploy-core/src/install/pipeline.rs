@@ -193,34 +193,32 @@ where
     let outcome = if opts.reboot {
         on_event(InstallEvent::Rebooting);
         diagnostics::restart(&handle).await?;
-        // The reboot killed `handle`. Reconnect from the udid (the same path
-        // this function opened originally), tolerate the device being briefly
-        // offline, then wait for the install vector to reappear before
-        // re-classifying. Reconnect + readiness wait run once.
+        // The reboot tears down `handle` and drops the device off the bus for
+        // ~20-40s. WAIT THROUGH the reboot: a short grace so the device actually
+        // starts going down (don't grab the pre-reboot session), then let
+        // `verify_restore_landed` retry the WHOLE chain — a FRESH usbmux connect
+        // plus `installation_proxy` browse — on every transient/unreachable
+        // error (usbmux connect refused, device-not-found, lockdown failure,
+        // `installation_proxy connect: device socket io failed`, app list not
+        // ready), with backoff, up to a generous reboot-sized bound. Only once
+        // the device is back and responsive do stock→helper polling and the
+        // `RestoreNotApplied`-after-ceiling verdict apply; "couldn't reach the
+        // device during the reboot" is NEVER a `RestoreNotApplied`.
         //
-        // P5 seam: Stage B also reconnects post-reboot and runs this readiness
-        // wait. When P5 lands, this reconnect+wait block should share Stage B's
-        // reconnect rather than duplicate it; `verify_restore_landed` stays the
-        // stable verification unit regardless of how the list is fetched.
-        let fresh = reconnect(udid, VERIFY_RECONNECT_ATTEMPTS, VERIFY_RECONNECT_DELAY).await?;
-        installation_proxy::wait_for_candidate(
-            &fresh,
-            Some(bundle_name.clone()),
-            VERIFY_READY_CEILING,
-        )
-        .await?;
-        // `wait_for_candidate` only gates on the slot resolving *by name*, not
-        // on its `CFBundleIdentifier` having flipped to the helper. Immediately
-        // post-reboot, `installd` can briefly serve a genuinely-installed slot
-        // with a stale STOCK id. Poll (re-list + re-classify) until the id
-        // flips to the helper (`Verified`) or the ceiling elapses; only a slot
-        // still confirmedly stock after the ceiling is `RestoreNotApplied`.
+        // P5 seam: Stage B also reconnects post-reboot. When it lands, this
+        // wait-through-reboot loop should share Stage B's reconnect rather than
+        // duplicate it; `verify_restore_landed` stays the stable verification
+        // unit regardless of how the list is fetched.
+        tokio::time::sleep(VERIFY_REBOOT_GRACE).await;
         verify_restore_landed(
             &container_uuid,
             true,
-            VERIFY_POLL_ATTEMPTS,
-            VERIFY_POLL_DELAY,
-            || installation_proxy::list_system_apps(&fresh),
+            VERIFY_REBOOT_ATTEMPTS,
+            VERIFY_REBOOT_DELAY,
+            || async {
+                let fresh = usbmux::connect(udid).await?;
+                installation_proxy::list_system_apps(&fresh).await
+            },
         )
         .await?
     } else {
@@ -293,18 +291,16 @@ where
     }
 }
 
-/// How many times the post-reboot usbmux reconnect is retried.
-const VERIFY_RECONNECT_ATTEMPTS: u32 = 30;
-/// Backoff between post-reboot reconnect attempts.
-const VERIFY_RECONNECT_DELAY: Duration = Duration::from_secs(2);
-/// Readiness-wait ceiling for the install vector to reappear post-reboot.
-const VERIFY_READY_CEILING: u32 = 60;
-/// How many times the authoritative (post-reboot) verify re-enumerates while
-/// the slot still reads stock, tolerating a brief stale-`CFBundleIdentifier`
-/// window before `installd` reflects the helper's id.
-const VERIFY_POLL_ATTEMPTS: u32 = 10;
-/// Backoff between authoritative verify polls.
-const VERIFY_POLL_DELAY: Duration = Duration::from_secs(1);
+/// Initial grace delay after issuing the restart, so the device actually begins
+/// going down before the verify starts probing (avoids grabbing the pre-reboot
+/// session).
+const VERIFY_REBOOT_GRACE: Duration = Duration::from_secs(5);
+/// Total attempts the post-reboot verify makes while the device is
+/// rebooting/unreachable, or back but the slot still reads stock. Sized with
+/// [`VERIFY_REBOOT_DELAY`] for a real reboot (~120s), not a few seconds.
+const VERIFY_REBOOT_ATTEMPTS: u32 = 60;
+/// Backoff between post-reboot verify attempts.
+const VERIFY_REBOOT_DELAY: Duration = Duration::from_secs(2);
 
 /// Result of the post-restore verification step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -356,26 +352,31 @@ fn verify_result(outcome: VerifyOutcome, bundle_name: &str) -> Result<PipelineOu
 }
 
 /// Re-enumerate the device and decide whether the helper landed in
-/// `container_uuid`, polling up to `attempts` times with `delay` between
-/// re-enumerations.
+/// `container_uuid`, waiting through transient unreachability and polling for
+/// the helper up to `attempts` times with `delay` between attempts.
 ///
-/// `reenumerate` is the injection seam: in production it lists apps on the
-/// (reconnected, for the reboot path) handle; tests feed canned lists with no
-/// device and no sleep (`Duration::ZERO`). It is a `Fn` so the loop can call it
-/// repeatedly.
+/// `reenumerate` is the injection seam: in production it opens a fresh usbmux
+/// session and lists apps (reboot path) or lists on the live handle (no-reboot
+/// path); tests feed canned results with no device and no sleep
+/// (`Duration::ZERO`). It is a `Fn` so the loop can call it repeatedly.
 ///
-/// The loop short-circuits to [`VerifyOutcome::Verified`] the moment the slot
-/// reads as the helper. It keeps polling while the reading is stock or
-/// ambiguous — this tolerates a brief post-reboot window where `installd`
-/// serves a genuinely-installed slot with a stale STOCK `CFBundleIdentifier`,
-/// so a successful install is not false-negatived by a timing race. Only a
-/// reading that is *still confirmedly stock after the final attempt* becomes
-/// [`VerifyOutcome::NotApplied`] (and only when `authoritative`).
+/// Per attempt:
+/// * a reading of the helper → [`VerifyOutcome::Verified`] immediately;
+/// * a readable-but-stock/ambiguous reading → remembered, keep polling (this
+///   tolerates a brief post-reboot window where `installd` serves a
+///   genuinely-installed slot with a stale STOCK `CFBundleIdentifier`);
+/// * a transient/unreachable error ([`is_transient_reboot_error`]) → "device
+///   still rebooting", remembered, keep waiting — NEVER a verdict;
+/// * any other error → surfaced immediately.
 ///
-/// A failure *inside* `reenumerate` (e.g. the device never came back)
-/// propagates as that error — it is never silently read as "stock", so the
-/// only path to [`VerifyOutcome::NotApplied`] is a successful enumeration that
-/// confirms the stock app is still in place.
+/// After the bound:
+/// * if the device was ever responsive, the last responsive verdict stands
+///   (stock → [`VerifyOutcome::NotApplied`] when `authoritative`, else
+///   `Unverified`);
+/// * if the device was never responsive within the bound, the last transient
+///   error is surfaced — "couldn't reach the device during the reboot" is
+///   never collapsed into [`VerifyOutcome::NotApplied`], so a good install is
+///   never false-negatived by a reboot race.
 async fn verify_restore_landed<F, Fut>(
     container_uuid: &str,
     authoritative: bool,
@@ -388,42 +389,44 @@ where
     Fut: Future<Output = Result<Vec<SystemApp>>>,
 {
     debug_assert!(attempts >= 1, "attempts must be at least 1");
-    let mut last = VerifyOutcome::Unverified;
+    let mut last_responsive: Option<VerifyOutcome> = None;
+    let mut last_transient: Option<Error> = None;
     for attempt in 1..=attempts {
-        let apps = reenumerate().await?;
-        match verify_outcome(probe::classify(&apps, container_uuid), authoritative) {
-            VerifyOutcome::Verified => return Ok(VerifyOutcome::Verified),
-            other => {
-                last = other;
-                if attempt < attempts {
-                    tokio::time::sleep(delay).await;
+        match reenumerate().await {
+            Ok(apps) => {
+                match verify_outcome(probe::classify(&apps, container_uuid), authoritative) {
+                    VerifyOutcome::Verified => return Ok(VerifyOutcome::Verified),
+                    other => last_responsive = Some(other),
                 }
             }
+            // Device unreachable / mid-reboot: keep waiting, never conclude.
+            Err(e) if is_transient_reboot_error(&e) => last_transient = Some(e),
+            // Genuinely terminal error: surface it.
+            Err(e) => return Err(e),
+        }
+        if attempt < attempts {
+            tokio::time::sleep(delay).await;
         }
     }
-    Ok(last)
+    match last_responsive {
+        // Device was back and responsive; its last verdict stands.
+        Some(outcome) => Ok(outcome),
+        // Device never became responsive within the bound: surface the
+        // transient error, never a false `RestoreNotApplied`.
+        None => Err(last_transient.unwrap_or(Error::AppListUnavailable)),
+    }
 }
 
-/// Reopen a usbmux session, tolerating the device being briefly unavailable
-/// (e.g. mid-reboot). Bounded by `attempts`, with `delay` between tries.
-///
-/// # Errors
-/// The last connect error once `attempts` are exhausted.
-async fn reconnect(udid: &str, attempts: u32, delay: Duration) -> Result<DeviceHandle> {
-    debug_assert!(attempts >= 1, "attempts must be at least 1");
-    let mut last = Error::Transport("reconnect: no attempts made".to_owned());
-    for attempt in 1..=attempts {
-        match usbmux::connect(udid).await {
-            Ok(h) => return Ok(h),
-            Err(e) => {
-                last = e;
-                if attempt < attempts {
-                    tokio::time::sleep(delay).await;
-                }
-            }
-        }
-    }
-    Err(last)
+/// True for errors that mean "the device is unreachable right now" — expected
+/// while it is rebooting (usbmux connect refused / device-not-found, lockdown
+/// session failures, `installation_proxy connect: device socket io failed`, and
+/// a not-yet-populated app list). These are retried through the reboot window,
+/// never treated as a verify failure.
+fn is_transient_reboot_error(e: &Error) -> bool {
+    matches!(
+        e,
+        Error::Transport(_) | Error::Lockdown(_) | Error::AppListUnavailable
+    )
 }
 
 #[cfg(test)]
@@ -433,8 +436,8 @@ mod tests {
     use std::time::Duration;
 
     use super::{
-        preflight, verify_outcome, verify_restore_landed, verify_result, InstallEvent,
-        PipelineOutcome, Preflight, ProbeVerdict, SystemApp, VerifyOutcome,
+        is_transient_reboot_error, preflight, verify_outcome, verify_restore_landed, verify_result,
+        InstallEvent, PipelineOutcome, Preflight, ProbeVerdict, SystemApp, VerifyOutcome,
     };
     use crate::error::Error;
 
@@ -607,6 +610,91 @@ mod tests {
             verify_result(outcome, "Tips.app"),
             Err(Error::RestoreNotApplied { .. })
         ));
+    }
+
+    // --- wait THROUGH the reboot: transient errors are not a verdict (#5) ----
+
+    #[tokio::test]
+    async fn reboot_verify_waits_through_transient_errors_then_helper_is_installed() {
+        // The regression that shipped a false negative: the device is still
+        // rebooting for the first few attempts (the exact unreachable errors a
+        // reboot produces), THEN comes back with the helper present. The verify
+        // must KEEP WAITING and return Installed — never fail on the first error.
+        let calls = Cell::new(0usize);
+        let outcome = verify_restore_landed(U, true, 10, Duration::ZERO, || {
+            let n = calls.get();
+            calls.set(n + 1);
+            async move {
+                if n < 3 {
+                    Err(Error::Lockdown(
+                        "installation_proxy connect: device socket io failed".into(),
+                    ))
+                } else {
+                    Ok(helper_tips())
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(outcome, VerifyOutcome::Verified);
+        assert_eq!(calls.get(), 4, "3 reboot-window errors then one good read");
+        assert!(matches!(
+            verify_result(outcome, "Tips.app"),
+            Ok(PipelineOutcome::Installed)
+        ));
+    }
+
+    #[tokio::test]
+    async fn reboot_verify_transient_then_stock_through_ceiling_is_restore_not_applied() {
+        // Device unreachable for a bit, then back but the slot is genuinely
+        // still stock through the ceiling → the real failure: RestoreNotApplied.
+        let calls = Cell::new(0usize);
+        let outcome = verify_restore_landed(U, true, 5, Duration::ZERO, || {
+            let n = calls.get();
+            calls.set(n + 1);
+            async move {
+                if n < 2 {
+                    Err(Error::Transport("usbmux connect: device not found".into()))
+                } else {
+                    Ok(stock_tips())
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(outcome, VerifyOutcome::NotApplied);
+        assert!(matches!(
+            verify_result(outcome, "Tips.app"),
+            Err(Error::RestoreNotApplied { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn device_unreachable_through_whole_bound_is_error_not_restore_not_applied() {
+        // The device never comes back within the bound. That must surface as
+        // the transient transport error, NEVER as RestoreNotApplied — that was
+        // the false negative.
+        let res = verify_restore_landed(U, true, 3, Duration::ZERO, || async {
+            Err(Error::Lockdown("device socket io failed".into()))
+        })
+        .await;
+        assert!(matches!(res, Err(Error::Lockdown(_))));
+    }
+
+    #[test]
+    fn reboot_window_errors_are_transient_others_are_not() {
+        assert!(is_transient_reboot_error(&Error::Lockdown(
+            "installation_proxy connect: device socket io failed".into()
+        )));
+        assert!(is_transient_reboot_error(&Error::Transport(
+            "usbmux connect: device not found".into()
+        )));
+        assert!(is_transient_reboot_error(&Error::AppListUnavailable));
+        // Not transient: these must surface immediately / stand as verdicts.
+        assert!(!is_transient_reboot_error(&Error::FindMyEnabled));
+        assert!(!is_transient_reboot_error(&Error::RestoreNotApplied {
+            bundle_name: "Tips.app".into()
+        }));
     }
 
     // --- preflight (probe bypass under --reinstall) -------------------------

@@ -16,9 +16,13 @@ categories = ["command-line-utilities"]
 name = "trolldeploy"
 path = "src/main.rs"
 
+[features]
+# Hidden: operator spike builds (Task 13) enabling experimental autolock.
+spike = ["trolldeploy-provision/experimental-autolock"]
+
 [dependencies]
 trolldeploy-core.workspace = true
-trolldeploy-provision.workspace = true
+trolldeploy-provision = { workspace = true, features = ["signed-escalate"] }
 clap = { version = "4", features = ["derive"] }
 clap_complete = "4"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "time"] }

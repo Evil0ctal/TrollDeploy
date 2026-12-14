@@ -4,9 +4,9 @@ pub mod activation;
 pub mod albert;
 pub mod backend;
 pub mod cloudconfig;
-pub mod doctor;
 #[cfg(feature = "signed-escalate")]
 pub mod cms_escalate;
+pub mod doctor;
 pub mod error;
 pub mod mcinstall_wire;
 pub mod mobileconfig;

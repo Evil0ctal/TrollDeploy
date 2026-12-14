@@ -73,6 +73,30 @@ impl AlbertEndpoints {
         })
     }
 
+    /// Apply caller-supplied (e.g. CLI flag) endpoint overrides through the same validation
+    /// as config-file overrides: https only, apple.com host unless `allow_custom_host`.
+    pub fn with_validated_overrides(
+        self,
+        drm_handshake: Option<String>,
+        device_activation: Option<String>,
+        allow_custom_host: bool,
+    ) -> Result<Self, ProvisionError> {
+        Ok(Self {
+            drm_handshake: resolve_override(
+                "drm_handshake",
+                drm_handshake,
+                self.drm_handshake,
+                allow_custom_host,
+            )?,
+            device_activation: resolve_override(
+                "device_activation",
+                device_activation,
+                self.device_activation,
+                allow_custom_host,
+            )?,
+        })
+    }
+
     /// Reads the `[albert]` table of `<config_dir>/config.toml` (see [`crate::types::config_dir`]).
     pub fn from_env_and_config() -> Result<Self, ProvisionError> {
         match crate::types::config_dir() {

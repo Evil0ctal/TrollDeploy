@@ -59,7 +59,11 @@ impl Rig {
         mock.state()
             .cloud_config
             .insert("IsSupervised".into(), Value::Boolean(false));
-        Self { mock, helper: FakeHelper::default(), server }
+        Self {
+            mock,
+            helper: FakeHelper::default(),
+            server,
+        }
     }
 
     fn config(&self) -> ProvisionConfig {
@@ -69,7 +73,10 @@ impl Rig {
             consent: true,
             signed_escalate: false,
             organization: "Test Org".into(),
-            albert: AlbertEndpoints { drm_handshake: uri.clone(), device_activation: uri },
+            albert: AlbertEndpoints {
+                drm_handshake: uri.clone(),
+                device_activation: uri,
+            },
             wifi: Some(SavedWifiNetwork {
                 ssid: "Lab".into(),
                 encryption: WifiEncryption::Wpa2,
@@ -97,7 +104,11 @@ impl Rig {
     ) {
         let stages = Arc::new(Mutex::new(Vec::new()));
         let st = stages.clone();
-        let (mut l, mut a, mut m) = (self.mock.lockdown(), self.mock.activation(), self.mock.mcinstall());
+        let (mut l, mut a, mut m) = (
+            self.mock.lockdown(),
+            self.mock.activation(),
+            self.mock.mcinstall(),
+        );
         let mut sess = MockBackend::session("UDID-1", &mut l, &mut a, &mut m);
         let r = provision_with_env(&mut sess, identity, config, self.env(), move |p| {
             st.lock().unwrap().push(p)
@@ -124,16 +135,26 @@ async fn provision_refuses_without_consent() {
     let (r, stages) = rig.run(&dummy_identity(), cfg).await;
     assert!(matches!(r, Err(ProvisionError::ConsentRequired)));
     assert!(stages.is_empty());
-    assert!(rig.mock.calls().is_empty(), "no device I/O: {:?}", rig.mock.calls());
+    assert!(
+        rig.mock.calls().is_empty(),
+        "no device I/O: {:?}",
+        rig.mock.calls()
+    );
 }
 
 #[tokio::test]
 async fn provision_aborts_when_gate_fails() {
     let rig = Rig::new().await;
     // Supervised + activated -> NotAtSetupBuddy.
-    rig.mock.state().cloud_config.insert("IsSupervised".into(), Value::Boolean(true));
+    rig.mock
+        .state()
+        .cloud_config
+        .insert("IsSupervised".into(), Value::Boolean(true));
     let (r, _) = rig.run(&dummy_identity(), rig.config()).await;
-    assert!(matches!(r, Err(ProvisionError::NotAtSetupBuddy(_))), "{r:?}");
+    assert!(
+        matches!(r, Err(ProvisionError::NotAtSetupBuddy(_))),
+        "{r:?}"
+    );
     assert_eq!(rig.mock.count_calls("mcinstall.set_cloud_configuration"), 0);
 }
 
@@ -141,13 +162,17 @@ async fn provision_aborts_when_gate_fails() {
 async fn provision_maps_mcinstall_open_failure_to_setup_buddy_error() {
     let rig = Rig::new().await;
     // Fresh device so the gate passes without needing MCInstall, then open fails.
-    rig.mock.set_value(None, "ActivationState", s("Unactivated"));
+    rig.mock
+        .set_value(None, "ActivationState", s("Unactivated"));
     rig.mock.state().mcinstall_open_error = Some("refused".into());
     // Unactivated would call albert POSTs; use SuperviseThenActivate so supervise fails first.
     let mut cfg = rig.config();
     cfg.order = trolldeploy_provision::types::ProvisionOrder::SuperviseThenActivate;
     let (r, _) = rig.run(&dummy_identity(), cfg).await;
-    assert!(matches!(r, Err(ProvisionError::McInstallUnavailableAtSetupBuddy(_))), "{r:?}");
+    assert!(
+        matches!(r, Err(ProvisionError::McInstallUnavailableAtSetupBuddy(_))),
+        "{r:?}"
+    );
 }
 
 #[tokio::test]
@@ -199,7 +224,10 @@ async fn provision_signed_requested_without_feature_errors() {
     let mut cfg = rig.config();
     cfg.signed_escalate = true;
     let (r, _) = rig.run(&dummy_identity(), cfg).await;
-    assert!(matches!(r, Err(ProvisionError::SignedEscalateUnavailable)), "{r:?}");
+    assert!(
+        matches!(r, Err(ProvisionError::SignedEscalateUnavailable)),
+        "{r:?}"
+    );
 }
 
 #[tokio::test]
@@ -209,7 +237,10 @@ async fn provision_times_out_on_unconfirmed_install() {
     let mut cfg = rig.config();
     cfg.approval_timeout_secs = 0;
     let (r, _) = rig.run(&dummy_identity(), cfg).await;
-    assert!(matches!(r, Err(ProvisionError::ProfileApprovalTimeout(0))), "{r:?}");
+    assert!(
+        matches!(r, Err(ProvisionError::ProfileApprovalTimeout(0))),
+        "{r:?}"
+    );
     assert_eq!(rig.helper.0.load(Ordering::SeqCst), 0);
 }
 
@@ -239,7 +270,9 @@ async fn provision_sets_four_domain_values() {
     r.unwrap();
     let sv = rig.mock.state().set_values.clone();
     let get = |dom: &str, key: &str| {
-        sv.iter().find(|(d, k, _)| d.as_deref() == Some(dom) && k == key).map(|t| t.2.clone())
+        sv.iter()
+            .find(|(d, k, _)| d.as_deref() == Some(dom) && k == key)
+            .map(|t| t.2.clone())
     };
     assert_eq!(get("com.apple.international", "Locale"), Some(s("en_US")));
     assert_eq!(get("com.apple.international", "Language"), Some(s("en")));

@@ -70,18 +70,32 @@ async fn read_gate_fresh_on_unactivated() {
 #[tokio::test]
 async fn read_gate_already_on_activated_supervised() {
     let m = mock_with_state(Some("Activated"));
-    m.state().cloud_config.insert("IsSupervised".into(), Value::Boolean(true));
-    assert_eq!(gate(&m).await, SetupGate::AlreadyActivated("Activated".into()));
+    m.state()
+        .cloud_config
+        .insert("IsSupervised".into(), Value::Boolean(true));
+    assert_eq!(
+        gate(&m).await,
+        SetupGate::AlreadyActivated("Activated".into())
+    );
 }
 
 #[tokio::test]
 async fn read_gate_resumable_when_activated_unsupervised_not_setupdone() {
     let m = mock_with_state(Some("Activated"));
-    m.state().cloud_config.insert("IsSupervised".into(), Value::Boolean(false));
+    m.state()
+        .cloud_config
+        .insert("IsSupervised".into(), Value::Boolean(false));
     assert_eq!(gate(&m).await, SetupGate::Resumable("Activated".into()));
     // SetupDone == true blocks Resumable.
-    m.set_value(Some("com.apple.purplebuddy"), "SetupDone", Value::Boolean(true));
-    assert_eq!(gate(&m).await, SetupGate::AlreadyActivated("Activated".into()));
+    m.set_value(
+        Some("com.apple.purplebuddy"),
+        "SetupDone",
+        Value::Boolean(true),
+    );
+    assert_eq!(
+        gate(&m).await,
+        SetupGate::AlreadyActivated("Activated".into())
+    );
 }
 
 #[tokio::test]
@@ -92,9 +106,14 @@ async fn read_gate_unknown_on_missing() {
 #[tokio::test]
 async fn activate_short_circuits_when_already_activated() {
     let m = mock_with_state(Some("Activated"));
-    m.state().cloud_config.insert("IsSupervised".into(), Value::Boolean(true));
+    m.state()
+        .cloud_config
+        .insert("IsSupervised".into(), Value::Boolean(true));
     let (server, albert) = albert_server("text/xml", "<plist/>").await;
-    assert_eq!(run(&m, &albert).await.unwrap(), ActivationOutcome::AlreadyActivated);
+    assert_eq!(
+        run(&m, &albert).await.unwrap(),
+        ActivationOutcome::AlreadyActivated
+    );
     assert!(server.received_requests().await.unwrap().is_empty());
     assert!(m.state().set_values.is_empty());
 }
@@ -102,19 +121,36 @@ async fn activate_short_circuits_when_already_activated() {
 #[tokio::test]
 async fn activate_aborts_on_activation_lock() {
     let m = mock_with_state(Some("Unactivated"));
-    let (_s, albert) = albert_server("application/x-buddyml", &fixture("activation_record_buddyml_lock.xml")).await;
+    let (_s, albert) = albert_server(
+        "application/x-buddyml",
+        &fixture("activation_record_buddyml_lock.xml"),
+    )
+    .await;
     let err = run(&m, &albert).await.unwrap_err();
-    assert!(matches!(err, ProvisionError::ActivationLockDetected), "{err:?}");
-    assert_eq!(m.count_calls("activation.handle_activation_info_with_session"), 0);
+    assert!(
+        matches!(err, ProvisionError::ActivationLockDetected),
+        "{err:?}"
+    );
+    assert_eq!(
+        m.count_calls("activation.handle_activation_info_with_session"),
+        0
+    );
 }
 
 #[tokio::test]
 async fn activate_maps_carrier_buddyml_to_buddymldetected() {
     let m = mock_with_state(Some("Unactivated"));
-    let (_s, albert) = albert_server("application/x-buddyml", &fixture("activation_record_buddyml_carrier.xml")).await;
+    let (_s, albert) = albert_server(
+        "application/x-buddyml",
+        &fixture("activation_record_buddyml_carrier.xml"),
+    )
+    .await;
     let err = run(&m, &albert).await.unwrap_err();
     assert!(matches!(err, ProvisionError::BuddyMLDetected(_)), "{err:?}");
-    assert_eq!(m.count_calls("activation.handle_activation_info_with_session"), 0);
+    assert_eq!(
+        m.count_calls("activation.handle_activation_info_with_session"),
+        0
+    );
 }
 
 #[tokio::test]
@@ -142,14 +178,19 @@ async fn activate_acknowledges_state() {
     let m = mock_with_state(Some("Unactivated"));
     let body = fixture("activation_record_normal.xml");
     let (_s, albert) = albert_server("text/xml", &body).await;
-    assert_eq!(run(&m, &albert).await.unwrap(), ActivationOutcome::Activated);
+    assert_eq!(
+        run(&m, &albert).await.unwrap(),
+        ActivationOutcome::Activated
+    );
     let st = m.state();
     assert_eq!(st.handled.len(), 1);
     assert_eq!(st.handled[0].0, body.as_bytes());
     assert!(st.handled[0].1.contains_key("x-apple-foo"));
     let last = st.set_values.last().unwrap();
-    assert_eq!((last.0.clone(), last.1.as_str(), last.2.clone()),
-        (None, "ActivationStateAcknowledged", Value::Boolean(true)));
+    assert_eq!(
+        (last.0.clone(), last.1.as_str(), last.2.clone()),
+        (None, "ActivationStateAcknowledged", Value::Boolean(true))
+    );
 }
 
 #[tokio::test]

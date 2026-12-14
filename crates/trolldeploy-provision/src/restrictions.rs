@@ -13,12 +13,21 @@ pub const RESTRICTIONS_IDENTIFIER: &str = "com.trolldeploy.provision.restriction
 pub fn build_update_deferral_profile(delay_days: u32, organization: &str) -> Profile {
     let mut p = Dictionary::new();
     p.insert("PayloadDisplayName".into(), "Restrictions".into());
-    p.insert("PayloadIdentifier".into(), format!("{RESTRICTIONS_IDENTIFIER}.applicationaccess").into());
+    p.insert(
+        "PayloadIdentifier".into(),
+        format!("{RESTRICTIONS_IDENTIFIER}.applicationaccess").into(),
+    );
     p.insert("PayloadType".into(), "com.apple.applicationaccess".into());
-    p.insert("PayloadUUID".into(), profile_uuid("restrictions.payload").into());
+    p.insert(
+        "PayloadUUID".into(),
+        profile_uuid("restrictions.payload").into(),
+    );
     p.insert("PayloadVersion".into(), 1i64.into());
     p.insert("forceDelayedSoftwareUpdates".into(), true.into());
-    p.insert("enforcedSoftwareUpdateDelay".into(), i64::from(delay_days.clamp(1, 90)).into());
+    p.insert(
+        "enforcedSoftwareUpdateDelay".into(),
+        i64::from(delay_days.clamp(1, 90)).into(),
+    );
     Profile::new(
         RESTRICTIONS_IDENTIFIER.to_string(),
         profile_uuid("restrictions"),
@@ -39,11 +48,23 @@ pub fn build_passcode_autolock_profile(max_inactivity_minutes: u8, organization:
     const ID: &str = "com.trolldeploy.provision.autolock";
     let mut p = Dictionary::new();
     p.insert("PayloadDisplayName".into(), "Passcode".into());
-    p.insert("PayloadIdentifier".into(), format!("{ID}.passwordpolicy").into());
-    p.insert("PayloadType".into(), "com.apple.mobiledevice.passwordpolicy".into());
-    p.insert("PayloadUUID".into(), profile_uuid("autolock.payload").into());
+    p.insert(
+        "PayloadIdentifier".into(),
+        format!("{ID}.passwordpolicy").into(),
+    );
+    p.insert(
+        "PayloadType".into(),
+        "com.apple.mobiledevice.passwordpolicy".into(),
+    );
+    p.insert(
+        "PayloadUUID".into(),
+        profile_uuid("autolock.payload").into(),
+    );
     p.insert("PayloadVersion".into(), 1i64.into());
-    p.insert("maxInactivity".into(), i64::from(max_inactivity_minutes.min(15)).into());
+    p.insert(
+        "maxInactivity".into(),
+        i64::from(max_inactivity_minutes.min(15)).into(),
+    );
     Profile::new(
         ID.to_string(),
         profile_uuid("autolock"),

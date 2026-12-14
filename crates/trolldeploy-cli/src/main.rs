@@ -47,6 +47,7 @@ async fn main() {
         Command::Watch(args) => commands::watch::run(&args, cli.json).await,
         Command::Uninstall(args) => commands::uninstall::run(&args, cli.json).await,
         Command::Doctor => commands::doctor::run(cli.json).await,
+        Command::Provision(args) => commands::provision::run(&args).await,
         Command::Completions(args) => commands::completions::run(&args),
     };
 

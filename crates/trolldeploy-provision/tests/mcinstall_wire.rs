@@ -18,7 +18,9 @@ async fn open_maps_start_failure_to_setup_buddy_error() {
     b.state().mcinstall_open_error = Some("InvalidService".into());
     let mut mc = b.mcinstall();
     let err = w::open(&mut mc).await.unwrap_err();
-    assert!(matches!(err, ProvisionError::McInstallUnavailableAtSetupBuddy(r) if r.contains("InvalidService")));
+    assert!(
+        matches!(err, ProvisionError::McInstallUnavailableAtSetupBuddy(r) if r.contains("InvalidService"))
+    );
 }
 
 #[tokio::test]
@@ -35,9 +37,13 @@ async fn is_profile_installed_matches_on_identifier() {
     let b = MockBackend::new();
     b.state().profiles = vec![prof("com.example.a", "UUID-1")];
     let mut mc = b.mcinstall();
-    assert!(w::is_profile_installed(&mut mc, "com.example.a").await.unwrap());
+    assert!(w::is_profile_installed(&mut mc, "com.example.a")
+        .await
+        .unwrap());
     assert!(!w::is_profile_installed(&mut mc, "UUID-1").await.unwrap());
-    assert!(!w::is_profile_installed(&mut mc, "com.example.b").await.unwrap());
+    assert!(!w::is_profile_installed(&mut mc, "com.example.b")
+        .await
+        .unwrap());
 }
 
 #[tokio::test]

@@ -9,6 +9,7 @@ use idevice::services::mobileactivationd::MobileActivationdClient;
 use idevice::{IdeviceError, IdeviceService};
 
 pub use idevice::services::mcinstall::InstalledProfile;
+pub use idevice::usbmuxd::UsbmuxdAddr;
 
 use crate::error::ProvisionError;
 
@@ -124,11 +125,7 @@ impl<'p> RealLockdown<'p> {
     /// Lazily connects (no session) so pre-pairing reads still work.
     async fn client(&mut self) -> Result<&mut LockdownClient, ProvisionError> {
         if self.client.is_none() {
-            self.client = Some(
-                LockdownClient::connect(self.provider)
-                    .await
-                    .map_err(dev)?,
-            );
+            self.client = Some(LockdownClient::connect(self.provider).await.map_err(dev)?);
         }
         Ok(self.client.as_mut().expect("just set"))
     }

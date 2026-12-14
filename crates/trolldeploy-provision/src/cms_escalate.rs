@@ -33,8 +33,11 @@ pub fn sign_challenge(
     let content = EncapsulatedContentInfo {
         econtent_type: const_oid::db::rfc5911::ID_DATA,
         econtent: Some(
-            Any::new(Tag::OctetString, octets.to_der().map_err(|e| err("challenge", e))?)
-                .map_err(|e| err("challenge", e))?,
+            Any::new(
+                Tag::OctetString,
+                octets.to_der().map_err(|e| err("challenge", e))?,
+            )
+            .map_err(|e| err("challenge", e))?,
         ),
     };
     let sha256 = AlgorithmIdentifierOwned {

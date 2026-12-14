@@ -20,9 +20,7 @@ pub enum ActivationOutcome {
 ///
 /// Takes the whole session because `Resumable` needs `GetCloudConfiguration` (MCInstall).
 /// If MCInstall cannot answer, the result stays `AlreadyActivated` (fail closed).
-pub async fn read_setup_gate(
-    session: &mut DeviceSession<'_>,
-) -> Result<SetupGate, ProvisionError> {
+pub async fn read_setup_gate(session: &mut DeviceSession<'_>) -> Result<SetupGate, ProvisionError> {
     let state = session
         .lockdown
         .get_value(None, "ActivationState")

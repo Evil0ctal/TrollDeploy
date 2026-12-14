@@ -9,7 +9,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_trait::async_trait;
 
-use crate::backend::{ActivationLike, DeviceSession, InstalledProfile, LockdownLike, McInstallLike};
+use crate::backend::{
+    ActivationLike, DeviceSession, InstalledProfile, LockdownLike, McInstallLike,
+};
 use crate::error::ProvisionError;
 
 #[derive(Default)]
@@ -161,7 +163,8 @@ impl ActivationLike for MockActivation {
     ) -> Result<plist::Value, ProvisionError> {
         let mut g = st!(self, "activation.create_tunnel1_activation_info");
         g.connection_count += 1;
-        g.tunnel1_args.push((handshake.to_vec(), baseband_wait_count));
+        g.tunnel1_args
+            .push((handshake.to_vec(), baseband_wait_count));
         Ok(g.tunnel1_result
             .clone()
             .unwrap_or_else(|| plist::Value::Data(b"activation-info".to_vec())))
@@ -181,7 +184,8 @@ impl ActivationLike for MockActivation {
 impl MockMcInstall {
     /// A successfully added profile shows up in `get_profile_list` (best-effort parse).
     fn record_profile(&self, bytes: &[u8]) {
-        let Ok(plist::Value::Dictionary(d)) = plist::Value::from_reader(std::io::Cursor::new(bytes))
+        let Ok(plist::Value::Dictionary(d)) =
+            plist::Value::from_reader(std::io::Cursor::new(bytes))
         else {
             return;
         };
@@ -245,7 +249,10 @@ impl McInstallLike for MockMcInstall {
     async fn add_profile(&mut self, bytes: &[u8]) -> Result<(), ProvisionError> {
         let (hang, err) = {
             let g = st!(self, "mcinstall.add_profile");
-            (g.mcinstall_add_profile_hang, g.mcinstall_add_profile_error.clone())
+            (
+                g.mcinstall_add_profile_hang,
+                g.mcinstall_add_profile_error.clone(),
+            )
         };
         if hang {
             std::future::pending::<()>().await;
@@ -261,7 +268,10 @@ impl McInstallLike for MockMcInstall {
     async fn add_profile_silent(&mut self, bytes: &[u8]) -> Result<(), ProvisionError> {
         let (hang, err) = {
             let g = st!(self, "mcinstall.add_profile_silent");
-            (g.mcinstall_add_profile_hang, g.mcinstall_add_profile_error.clone())
+            (
+                g.mcinstall_add_profile_hang,
+                g.mcinstall_add_profile_error.clone(),
+            )
         };
         if hang {
             std::future::pending::<()>().await;

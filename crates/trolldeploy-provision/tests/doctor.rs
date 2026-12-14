@@ -60,7 +60,10 @@ async fn gate_pass_when_fresh() {
     b.set_value(None, "ActivationState", s("Unactivated"));
     let (mut l, mut a, mut m) = (b.lockdown(), b.activation(), b.mcinstall());
     let mut sess = MockBackend::session("U", &mut l, &mut a, &mut m);
-    assert_eq!(d::check_setup_buddy_gate(&mut sess).await.status, CheckStatus::Pass);
+    assert_eq!(
+        d::check_setup_buddy_gate(&mut sess).await.status,
+        CheckStatus::Pass
+    );
 }
 
 #[tokio::test]
@@ -72,7 +75,10 @@ async fn gate_pass_when_resumable() {
         .insert("IsSupervised".into(), plist::Value::Boolean(false));
     let (mut l, mut a, mut m) = (b.lockdown(), b.activation(), b.mcinstall());
     let mut sess = MockBackend::session("U", &mut l, &mut a, &mut m);
-    assert_eq!(d::check_setup_buddy_gate(&mut sess).await.status, CheckStatus::Pass);
+    assert_eq!(
+        d::check_setup_buddy_gate(&mut sess).await.status,
+        CheckStatus::Pass
+    );
 }
 
 // ---- albert ----
@@ -102,11 +108,19 @@ async fn mdm_skip_when_unopenable() {
 
 #[tokio::test]
 async fn mdm_fail_when_present() {
-    for id in ["com.apple.mdm", "com.apple.configuration-profile-mdm", "com.apple.mdm.foo"] {
+    for id in [
+        "com.apple.mdm",
+        "com.apple.configuration-profile-mdm",
+        "com.apple.mdm.foo",
+    ] {
         let b = MockBackend::new();
         b.state().profiles = vec![prof(id)];
         let mut m = b.mcinstall();
-        assert_eq!(d::check_no_existing_mdm_profile(&mut m).await.status, CheckStatus::Fail, "{id}");
+        assert_eq!(
+            d::check_no_existing_mdm_profile(&mut m).await.status,
+            CheckStatus::Fail,
+            "{id}"
+        );
     }
 }
 
@@ -115,22 +129,34 @@ async fn mdm_ok_user_only() {
     let b = MockBackend::new();
     b.state().profiles = vec![prof("com.example.wifi"), prof("com.apple.mdmish")];
     let mut m = b.mcinstall();
-    assert_eq!(d::check_no_existing_mdm_profile(&mut m).await.status, CheckStatus::Pass);
+    assert_eq!(
+        d::check_no_existing_mdm_profile(&mut m).await.status,
+        CheckStatus::Pass
+    );
 }
 
 // ---- pair / internet / banner ----
 #[test]
 fn pair_missing() {
     let dir = tempfile::tempdir().unwrap();
-    assert_eq!(d::check_pair_record_present("ABC", dir.path()).status, CheckStatus::Fail);
+    assert_eq!(
+        d::check_pair_record_present("ABC", dir.path()).status,
+        CheckStatus::Fail
+    );
 }
 
 #[test]
 fn pair_present() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("ABC.plist"), b"x").unwrap();
-    assert_eq!(d::check_pair_record_present("ABC", dir.path()).status, CheckStatus::Pass);
-    assert_eq!(d::check_pair_record_present("../ABC", dir.path()).status, CheckStatus::Fail);
+    assert_eq!(
+        d::check_pair_record_present("ABC", dir.path()).status,
+        CheckStatus::Pass
+    );
+    assert_eq!(
+        d::check_pair_record_present("../ABC", dir.path()).status,
+        CheckStatus::Fail
+    );
 }
 
 #[tokio::test]
@@ -142,7 +168,10 @@ async fn internet_fail_offline() {
 #[tokio::test]
 async fn internet_pass_online() {
     let srv = live_server().await;
-    assert_eq!(d::check_internet_reachable(&srv.uri()).await.status, CheckStatus::Pass);
+    assert_eq!(
+        d::check_internet_reachable(&srv.uri()).await.status,
+        CheckStatus::Pass
+    );
 }
 
 #[test]
@@ -161,8 +190,17 @@ async fn preflight_first_blocking_is_ios_when_outside_window() {
     let dir = tempfile::tempdir().unwrap();
     let (mut l, mut a, mut m) = (b.lockdown(), b.activation(), b.mcinstall());
     let mut sess = MockBackend::session("U", &mut l, &mut a, &mut m);
-    let rep = d::preflight(&mut sess, &albert_at(&srv.uri()), dir.path(), &srv.uri(), "Acme").await;
-    assert!(matches!(rep.first_blocking, Some(ProvisionError::UnsupportedIOSVersion(v)) if v == "18.0"));
+    let rep = d::preflight(
+        &mut sess,
+        &albert_at(&srv.uri()),
+        dir.path(),
+        &srv.uri(),
+        "Acme",
+    )
+    .await;
+    assert!(
+        matches!(rep.first_blocking, Some(ProvisionError::UnsupportedIOSVersion(v)) if v == "18.0")
+    );
 }
 
 #[tokio::test]
@@ -174,7 +212,14 @@ async fn preflight_reports_all_records() {
     std::fs::write(dir.path().join("U.plist"), b"x").unwrap();
     let (mut l, mut a, mut m) = (b.lockdown(), b.activation(), b.mcinstall());
     let mut sess = MockBackend::session("U", &mut l, &mut a, &mut m);
-    let rep = d::preflight(&mut sess, &albert_at(&srv.uri()), dir.path(), &srv.uri(), "Acme").await;
+    let rep = d::preflight(
+        &mut sess,
+        &albert_at(&srv.uri()),
+        dir.path(),
+        &srv.uri(),
+        "Acme",
+    )
+    .await;
     assert_eq!(rep.records.len(), 7);
     assert!(rep.first_blocking.is_none(), "{:?}", rep.records);
     // Failing early must not short-circuit the rest.
@@ -182,7 +227,14 @@ async fn preflight_reports_all_records() {
     fresh(&b2, "18.0", "x");
     let (mut l, mut a, mut m) = (b2.lockdown(), b2.activation(), b2.mcinstall());
     let mut sess = MockBackend::session("U", &mut l, &mut a, &mut m);
-    let rep = d::preflight(&mut sess, &albert_at(&srv.uri()), dir.path(), &srv.uri(), "Acme").await;
+    let rep = d::preflight(
+        &mut sess,
+        &albert_at(&srv.uri()),
+        dir.path(),
+        &srv.uri(),
+        "Acme",
+    )
+    .await;
     assert_eq!(rep.records.len(), 7);
 }
 
@@ -215,7 +267,14 @@ async fn run_preflight(b: &MockBackend, with_pair: bool) -> d::PreflightReport {
     }
     let (mut l, mut a, mut m) = (b.lockdown(), b.activation(), b.mcinstall());
     let mut sess = MockBackend::session("U", &mut l, &mut a, &mut m);
-    d::preflight(&mut sess, &albert_at(&srv.uri()), dir.path(), &srv.uri(), "Acme").await
+    d::preflight(
+        &mut sess,
+        &albert_at(&srv.uri()),
+        dir.path(),
+        &srv.uri(),
+        "Acme",
+    )
+    .await
 }
 
 #[tokio::test]
@@ -226,8 +285,16 @@ async fn first_blocking_gate_carries_raw_state_not_doubled() {
     b.state().supervised = true;
     let rep = run_preflight(&b, true).await;
     let e = rep.first_blocking.expect("blocking");
-    assert!(matches!(&e, ProvisionError::NotAtSetupBuddy(st) if st == "Activated"), "{e:?}");
-    assert_eq!(e.to_string().matches("not a fresh device at Setup Buddy").count(), 1);
+    assert!(
+        matches!(&e, ProvisionError::NotAtSetupBuddy(st) if st == "Activated"),
+        "{e:?}"
+    );
+    assert_eq!(
+        e.to_string()
+            .matches("not a fresh device at Setup Buddy")
+            .count(),
+        1
+    );
 }
 
 #[tokio::test]
@@ -237,7 +304,10 @@ async fn first_blocking_mdm_carries_bare_identifier() {
     b.state().profiles = vec![prof("com.apple.mdm.acme")];
     let rep = run_preflight(&b, true).await;
     let e = rep.first_blocking.expect("blocking");
-    assert!(matches!(&e, ProvisionError::ExistingMDMEnrollment(id) if id == "com.apple.mdm.acme"), "{e:?}");
+    assert!(
+        matches!(&e, ProvisionError::ExistingMDMEnrollment(id) if id == "com.apple.mdm.acme"),
+        "{e:?}"
+    );
     assert_eq!(e.to_string().matches("already enrolled in MDM").count(), 1);
 }
 
@@ -247,7 +317,11 @@ async fn preflight_pair_skips_when_session_proves_pairing() {
     let b = MockBackend::new();
     fresh(&b, "15.3.1", "19D52");
     let rep = run_preflight(&b, false).await;
-    let pair = rep.records.iter().find(|r| r.name == "pair record").unwrap();
+    let pair = rep
+        .records
+        .iter()
+        .find(|r| r.name == "pair record")
+        .unwrap();
     assert_eq!(pair.status, CheckStatus::Skip);
     assert!(rep.first_blocking.is_none(), "{:?}", rep.first_blocking);
 }
@@ -257,6 +331,10 @@ async fn preflight_pair_fails_without_session_evidence() {
     let b = MockBackend::new(); // no ProductVersion readable
     b.set_value(None, "ActivationState", s("Unactivated"));
     let rep = run_preflight(&b, false).await;
-    let pair = rep.records.iter().find(|r| r.name == "pair record").unwrap();
+    let pair = rep
+        .records
+        .iter()
+        .find(|r| r.name == "pair record")
+        .unwrap();
     assert_eq!(pair.status, CheckStatus::Fail);
 }

@@ -1,6 +1,8 @@
 #![cfg(feature = "test-support")]
 use trolldeploy_provision::supervision::SigAlg;
-use trolldeploy_provision::types::{MemoryStore, SecretStore, SupervisionIdentity, SUPERVISION_KEYCHAIN_ACCOUNT};
+use trolldeploy_provision::types::{
+    MemoryStore, SecretStore, SupervisionIdentity, SUPERVISION_KEYCHAIN_ACCOUNT,
+};
 use x509_cert::der::{Decode, Encode};
 use x509_cert::ext::pkix::{BasicConstraints, ExtendedKeyUsage, KeyUsage, KeyUsages};
 use x509_cert::Certificate;
@@ -31,8 +33,18 @@ fn generated_cert_reparses_with_expected_ku_eku_ca_validity_rsa2048() {
     let bc: BasicConstraints = ext(&c, "2.5.29.19");
     assert!(bc.ca);
     assert_eq!(c.tbs_certificate.issuer, c.tbs_certificate.subject);
-    let nb = c.tbs_certificate.validity.not_before.to_unix_duration().as_secs();
-    let na = c.tbs_certificate.validity.not_after.to_unix_duration().as_secs();
+    let nb = c
+        .tbs_certificate
+        .validity
+        .not_before
+        .to_unix_duration()
+        .as_secs();
+    let na = c
+        .tbs_certificate
+        .validity
+        .not_after
+        .to_unix_duration()
+        .as_secs();
     let days = (na - nb) / 86400;
     assert!((3650..=3652).contains(&days), "validity days {days}");
     let spki = c.tbs_certificate.subject_public_key_info.to_der().unwrap();
@@ -40,7 +52,10 @@ fn generated_cert_reparses_with_expected_ku_eku_ca_validity_rsa2048() {
     use rsa::traits::PublicKeyParts;
     let pk = rsa::RsaPublicKey::from_public_key_der(&spki).unwrap();
     assert_eq!(pk.size() * 8, 2048);
-    assert_eq!(c.signature_algorithm.oid.to_string(), "1.2.840.113549.1.1.11");
+    assert_eq!(
+        c.signature_algorithm.oid.to_string(),
+        "1.2.840.113549.1.1.11"
+    );
 }
 
 #[test]
@@ -80,5 +95,8 @@ fn load_or_create_persists_and_reuses() {
 fn sha512_variant_signs_with_sha512() {
     let id = SupervisionIdentity::generate("T", "Org", SigAlg::Sha512).unwrap();
     let c = Certificate::from_der(&id.cert_der).unwrap();
-    assert_eq!(c.signature_algorithm.oid.to_string(), "1.2.840.113549.1.1.13");
+    assert_eq!(
+        c.signature_algorithm.oid.to_string(),
+        "1.2.840.113549.1.1.13"
+    );
 }

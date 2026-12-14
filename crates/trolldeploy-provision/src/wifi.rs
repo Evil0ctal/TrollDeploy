@@ -9,7 +9,14 @@ use sha1::{Digest, Sha1};
 pub fn profile_uuid(seed: &str) -> String {
     let d = Sha1::digest(format!("go-ios.wifi.{seed}").as_bytes());
     let hx = |b: &[u8]| b.iter().map(|x| format!("{x:02X}")).collect::<String>();
-    format!("{}-{}-{}-{}-{}", hx(&d[0..4]), hx(&d[4..6]), hx(&d[6..8]), hx(&d[8..10]), hx(&d[10..16]))
+    format!(
+        "{}-{}-{}-{}-{}",
+        hx(&d[0..4]),
+        hx(&d[4..6]),
+        hx(&d[6..8]),
+        hx(&d[8..10]),
+        hx(&d[10..16])
+    )
 }
 
 pub fn build_wifi_profile(net: &SavedWifiNetwork, organization: &str) -> Profile {
@@ -27,7 +34,10 @@ pub fn build_wifi_profile(net: &SavedWifiNetwork, organization: &str) -> Profile
     p.insert("PayloadDisplayName".into(), "Wi-Fi".into());
     p.insert("PayloadIdentifier".into(), identifier.clone().into());
     p.insert("PayloadType".into(), "com.apple.wifi.managed".into());
-    p.insert("PayloadUUID".into(), profile_uuid(&format!("{}.payload", net.ssid)).into());
+    p.insert(
+        "PayloadUUID".into(),
+        profile_uuid(&format!("{}.payload", net.ssid)).into(),
+    );
     p.insert("PayloadVersion".into(), 1i64.into());
     Profile::new(
         identifier,

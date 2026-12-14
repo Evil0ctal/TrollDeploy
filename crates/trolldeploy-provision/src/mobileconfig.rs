@@ -23,7 +23,13 @@ impl Profile {
         organization: String,
         body: Dictionary,
     ) -> Self {
-        Self { payload_identifier, payload_uuid, display_name, organization, body }
+        Self {
+            payload_identifier,
+            payload_uuid,
+            display_name,
+            organization,
+            body,
+        }
     }
 
     pub fn identifier(&self) -> &str {
@@ -35,10 +41,19 @@ impl Profile {
         let mut top = Dictionary::new();
         top.insert("PayloadType".into(), "Configuration".into());
         top.insert("PayloadVersion".into(), 1i64.into());
-        top.insert("PayloadIdentifier".into(), self.payload_identifier.clone().into());
+        top.insert(
+            "PayloadIdentifier".into(),
+            self.payload_identifier.clone().into(),
+        );
         top.insert("PayloadUUID".into(), self.payload_uuid.clone().into());
-        top.insert("PayloadDisplayName".into(), self.display_name.clone().into());
-        top.insert("PayloadOrganization".into(), self.organization.clone().into());
+        top.insert(
+            "PayloadDisplayName".into(),
+            self.display_name.clone().into(),
+        );
+        top.insert(
+            "PayloadOrganization".into(),
+            self.organization.clone().into(),
+        );
         top.insert(
             "PayloadContent".into(),
             Value::Array(vec![Value::Dictionary(self.body.clone())]),

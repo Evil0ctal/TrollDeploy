@@ -55,7 +55,9 @@ async fn gate_with_raw(session: &mut DeviceSession<'_>) -> (CheckRecord, Option<
         Ok(SetupGate::Resumable(s)) => (
             pass(
                 NAME,
-                Some(format!("unsupervised and still in Setup Assistant (state: {s}); resuming")),
+                Some(format!(
+                    "unsupervised and still in Setup Assistant (state: {s}); resuming"
+                )),
             ),
             None,
         ),
@@ -119,7 +121,10 @@ async fn mdm_with_raw(mc: &mut dyn McInstallLike) -> (CheckRecord, Option<String
             ),
             None => (pass(NAME, None), None),
         },
-        Err(e) => (fail(NAME, format!("could not list profiles: {e}")), Some("unknown".into())),
+        Err(e) => (
+            fail(NAME, format!("could not list profiles: {e}")),
+            Some("unknown".into()),
+        ),
     }
 }
 
@@ -145,7 +150,10 @@ pub fn check_pair_record_present(udid: &str, pair_dir: &Path) -> CheckRecord {
     if valid && pair_dir.join(format!("{udid}.plist")).is_file() {
         pass(NAME, None)
     } else {
-        fail(NAME, ProvisionError::MissingPairRecord(udid.to_owned()).to_string())
+        fail(
+            NAME,
+            ProvisionError::MissingPairRecord(udid.to_owned()).to_string(),
+        )
     }
 }
 
@@ -193,8 +201,12 @@ async fn read_string(
 async fn read_device_values(
     session: &mut DeviceSession<'_>,
 ) -> Result<DeviceValues, ProvisionError> {
-    let product_version = read_string(session, "ProductVersion").await?.unwrap_or_default();
-    let build_version = read_string(session, "BuildVersion").await?.unwrap_or_default();
+    let product_version = read_string(session, "ProductVersion")
+        .await?
+        .unwrap_or_default();
+    let build_version = read_string(session, "BuildVersion")
+        .await?
+        .unwrap_or_default();
     let device_class = read_string(session, "DeviceClass")
         .await?
         .unwrap_or_else(|| "iPhone".to_owned());
@@ -224,7 +236,10 @@ async fn ios_step(session: &mut DeviceSession<'_>) -> (Step, bool) {
         ),
         Err(e) => (
             step(
-                fail("iOS version window", format!("could not read iOS version: {e}")),
+                fail(
+                    "iOS version window",
+                    format!("could not read iOS version: {e}"),
+                ),
                 |_| ProvisionError::UnsupportedIOSVersion("unknown".into()),
             ),
             false,
@@ -262,7 +277,9 @@ pub async fn preflight(
             Some("pair record not found at the default path, but the device responded to a paired session".into()),
         );
     }
-    steps.push(step(pair, |_| ProvisionError::MissingPairRecord(udid.clone())));
+    steps.push(step(pair, |_| {
+        ProvisionError::MissingPairRecord(udid.clone())
+    }));
     steps.push(step(check_internet_reachable(internet_url).await, |r| {
         ProvisionError::AlbertUnreachable(r.hint.clone().unwrap_or_default())
     }));
@@ -339,7 +356,10 @@ pub async fn postflight(
         },
     });
 
-    for (name, id) in [("wi-fi profile", wifi_id), ("update-deferral profile", deferral_id)] {
+    for (name, id) in [
+        ("wi-fi profile", wifi_id),
+        ("update-deferral profile", deferral_id),
+    ] {
         let Some(id) = id else { continue };
         out.push(if opened.is_err() {
             fail(name, "MCInstall unavailable; cannot verify".into())

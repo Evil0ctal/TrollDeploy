@@ -163,7 +163,14 @@ pub async fn provision<F: FnMut(ProvisionStage) + Send>(
     config: ProvisionConfig,
     progress: F,
 ) -> Result<ProvisionReport, ProvisionError> {
-    provision_with_env(session, identity, config, ProvisionEnv::production(), progress).await
+    provision_with_env(
+        session,
+        identity,
+        config,
+        ProvisionEnv::production(),
+        progress,
+    )
+    .await
 }
 
 pub async fn provision_with_env<F: FnMut(ProvisionStage) + Send>(
@@ -350,7 +357,10 @@ async fn push_profiles(
         #[cfg(not(feature = "experimental-autolock"))]
         tracing::debug!("try_autolock_never ignored: experimental-autolock feature is off");
     }
-    Ok(Pushed { wifi_id, deferral_id })
+    Ok(Pushed {
+        wifi_id,
+        deferral_id,
+    })
 }
 
 /// Install one profile under the approval timeout, then `HelloHost` (Addendum C order).
@@ -381,10 +391,14 @@ async fn set_lang_time(session: &mut DeviceSession<'_>) -> Result<(), ProvisionE
         .duration_since(UNIX_EPOCH)
         .map_or(0.0, |d| d.as_secs_f64());
     let ld = &mut *session.lockdown;
-    ld.set_value_for_domain("Locale", LOCALE_DOMAIN, DEFAULT_LOCALE.into()).await?;
-    ld.set_value_for_domain("Language", LOCALE_DOMAIN, DEFAULT_LANGUAGE.into()).await?;
-    ld.set_value_for_domain("TimeIntervalSince1970", "", plist::Value::Real(now)).await?;
-    ld.set_value_for_domain("TimeZone", "", host_timezone().into()).await
+    ld.set_value_for_domain("Locale", LOCALE_DOMAIN, DEFAULT_LOCALE.into())
+        .await?;
+    ld.set_value_for_domain("Language", LOCALE_DOMAIN, DEFAULT_LANGUAGE.into())
+        .await?;
+    ld.set_value_for_domain("TimeIntervalSince1970", "", plist::Value::Real(now))
+        .await?;
+    ld.set_value_for_domain("TimeZone", "", host_timezone().into())
+        .await
 }
 
 /// Best-effort host IANA timezone: `$TZ`, else the `/etc/localtime` symlink target, else UTC.

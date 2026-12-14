@@ -6,10 +6,22 @@ use trolldeploy_provision::skipkeys::SKIP_SETUP_IOS15_17;
 fn skip_setup_has_61_keys_no_ios18plus() {
     let k = SKIP_SETUP_IOS15_17;
     assert_eq!(k.len(), 61);
-    for absent in ["CameraButton", "Intelligence", "Multitasking", "EnableLockdownMode", "DeviceFeaturesTour"] {
+    for absent in [
+        "CameraButton",
+        "Intelligence",
+        "Multitasking",
+        "EnableLockdownMode",
+        "DeviceFeaturesTour",
+    ] {
         assert!(!k.contains(&absent), "{absent}");
     }
-    for present in ["ActionButton", "DisplayTone", "HomeButtonSensitivity", "OnBoarding", "Zoom"] {
+    for present in [
+        "ActionButton",
+        "DisplayTone",
+        "HomeButtonSensitivity",
+        "OnBoarding",
+        "Zoom",
+    ] {
         assert!(k.contains(&present), "{present}");
     }
     let mut u = k.to_vec();
@@ -26,14 +38,39 @@ fn cloud_config_supervising_has_exactly_seven_keys() {
     keys.sort();
     assert_eq!(
         keys,
-        ["AllowPairing", "IsMultiUser", "IsSupervised", "OrganizationMagic", "OrganizationName", "SkipSetup", "SupervisorHostCertificates"]
+        [
+            "AllowPairing",
+            "IsMultiUser",
+            "IsSupervised",
+            "OrganizationMagic",
+            "OrganizationName",
+            "SkipSetup",
+            "SupervisorHostCertificates"
+        ]
     );
     assert_eq!(d.get("SupervisorHostCertificates"), Some(&cert));
-    assert_eq!(d.get("OrganizationName").and_then(|v| v.as_string()), Some("Org"));
-    assert_eq!(d.get("IsSupervised").and_then(|v| v.as_boolean()), Some(true));
-    assert_eq!(d.get("IsMultiUser").and_then(|v| v.as_boolean()), Some(false));
-    assert_eq!(d.get("SkipSetup").and_then(|v| v.as_array()).map(|a| a.len()), Some(61));
-    let magic = d.get("OrganizationMagic").and_then(|v| v.as_string()).unwrap();
+    assert_eq!(
+        d.get("OrganizationName").and_then(|v| v.as_string()),
+        Some("Org")
+    );
+    assert_eq!(
+        d.get("IsSupervised").and_then(|v| v.as_boolean()),
+        Some(true)
+    );
+    assert_eq!(
+        d.get("IsMultiUser").and_then(|v| v.as_boolean()),
+        Some(false)
+    );
+    assert_eq!(
+        d.get("SkipSetup")
+            .and_then(|v| v.as_array())
+            .map(|a| a.len()),
+        Some(61)
+    );
+    let magic = d
+        .get("OrganizationMagic")
+        .and_then(|v| v.as_string())
+        .unwrap();
     assert!(uuid::Uuid::parse_str(magic).is_ok());
 }
 

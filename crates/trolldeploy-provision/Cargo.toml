@@ -47,6 +47,12 @@ spki = { version = "=0.7", optional = true }
 const-oid = { version = "=0.9", optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "multipart"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring = { version = "3", features = ["windows-native"] }
+
 [dev-dependencies]
 tokio = { version = "1", features = ["full", "test-util"] }
 tempfile = "3"

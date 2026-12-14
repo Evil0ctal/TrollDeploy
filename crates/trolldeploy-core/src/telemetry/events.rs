@@ -39,6 +39,12 @@ pub enum Event<'a> {
     },
     RestoreStart,
     RestoreComplete,
+    /// Post-restore verification result. `confirmed` is true only when the
+    /// target container positively holds the helper; false means the install
+    /// proceeded but could not be positively confirmed (unverified).
+    RestoreVerified {
+        confirmed: bool,
+    },
     Installed {
         elapsed_ms: u64,
     },
@@ -199,6 +205,9 @@ fn event_kind_and_payload(event: &Event<'_>) -> (&'static str, Value) {
         Event::AppResolved { app, via } => ("app_resolved", json!({ "app": app, "via": via })),
         Event::RestoreStart => ("restore_start", json!({})),
         Event::RestoreComplete => ("restore_complete", json!({})),
+        Event::RestoreVerified { confirmed } => {
+            ("restore_verified", json!({ "confirmed": confirmed }))
+        }
         Event::Installed { elapsed_ms } => ("installed", json!({ "elapsed_ms": elapsed_ms })),
         Event::Failed { error, classified } => (
             "failed",

@@ -717,6 +717,10 @@ impl InstallSink<'_> {
                 bundle_name,
                 confirmed,
             } => {
+                // Machine-readable signal for `--json` consumers so an
+                // unverified install is distinguishable from a confirmed one
+                // (no-op outside JSON mode).
+                em.emit(self.udid, Event::RestoreVerified { confirmed });
                 if confirmed {
                     self.stage("verified helper landed");
                     log_plain(

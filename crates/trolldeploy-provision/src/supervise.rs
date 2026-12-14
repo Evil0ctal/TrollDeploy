@@ -67,7 +67,7 @@ impl Default for ProvisionConfig {
             wifi: None,
             defer_updates_days: Some(90),
             try_autolock_never: false,
-            signed_escalate: true,
+            signed_escalate: false,
             organization: "TrollDeploy".to_owned(),
             albert: AlbertEndpoints::defaults(),
             consent: false,

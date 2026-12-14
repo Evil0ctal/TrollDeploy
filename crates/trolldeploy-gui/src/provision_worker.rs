@@ -242,7 +242,8 @@ impl ProvisionWorker for RealProvisionWorker {
             udid.to_owned(),
             ssid.map(str::to_owned),
             Some(DEFER_UPDATES_DAYS),
-            true,
+            // Baseline (unsigned) Escalate only: the GUI has no signed-escalate toggle.
+            false,
             consent,
         );
     }

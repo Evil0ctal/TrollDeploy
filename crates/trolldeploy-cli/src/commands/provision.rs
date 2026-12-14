@@ -55,7 +55,7 @@ pub struct ProvisionArgs {
     #[arg(long)]
     pub no_wifi: bool,
 
-    /// Defer iOS updates for N days (0 disables the deferral profile).
+    /// Defer iOS software updates for up to N days (0 = push no deferral profile; updates are deferred, not turned off).
     #[arg(long, value_name = "N", default_value_t = 90)]
     pub defer_updates_days: u32,
 
@@ -63,11 +63,12 @@ pub struct ProvisionArgs {
     #[arg(long, value_enum, default_value = "activate-first")]
     pub order: OrderArg,
 
-    /// Use the signed (CMS) Escalate flow (default).
+    /// Opt in to the signed (CMS) Escalate flow (off by default; the baseline unsigned
+    /// Escalate is the validated default). Conflicts with --no-signed-escalate.
     #[arg(long, overrides_with = "no_signed_escalate")]
     pub signed_escalate: bool,
 
-    /// Skip the signed Escalate flow.
+    /// Use the baseline (unsigned) Escalate flow. This is the default; accepted for explicitness.
     #[arg(long, overrides_with = "signed_escalate")]
     pub no_signed_escalate: bool,
 
@@ -75,7 +76,7 @@ pub struct ProvisionArgs {
     #[arg(long, hide = true)]
     pub try_autolock_never: bool,
 
-    /// REQUIRED consent: supervising leaves a permanent "Supervised by <org>" banner.
+    /// REQUIRED consent: supervising leaves a permanent "Supervised by <org>" banner, removable only by a factory erase (which also wipes the helper).
     #[arg(long)]
     pub i_understand_supervise_banner: bool,
 
@@ -118,7 +119,7 @@ fn defer_days(n: u32) -> Option<u32> {
 fn banner_disclosure(org: &str) -> String {
     format!(
         "Provisioning SUPERVISES this device. Settings will show a permanent \"Supervised by {org}\" \
-banner that only a factory erase removes.\nRe-run with --i-understand-supervise-banner to consent."
+banner that only a factory erase removes (a factory erase also wipes the helper).\nRe-run with --i-understand-supervise-banner to consent."
     )
 }
 
@@ -221,7 +222,7 @@ fn build_config(args: &ProvisionArgs, udid: &str) -> Result<ProvisionConfig, (i3
         wifi,
         defer_updates_days: defer_days(args.defer_updates_days),
         try_autolock_never: args.try_autolock_never,
-        signed_escalate: !args.no_signed_escalate,
+        signed_escalate: args.signed_escalate && !args.no_signed_escalate,
         organization: args.organization.clone(),
         albert,
         consent: true,
@@ -407,6 +408,31 @@ fn write_report(path: &Path, report: &ProvisionReport) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse(extra: &[&str]) -> ProvisionArgs {
+        #[derive(clap::Parser)]
+        struct W {
+            #[command(flatten)]
+            a: ProvisionArgs,
+        }
+        let mut v = vec!["x"];
+        v.extend_from_slice(extra);
+        <W as clap::Parser>::parse_from(v).a
+    }
+
+    #[test]
+    fn signed_escalate_defaults_to_baseline_and_is_opt_in() {
+        let cfg = |a: &ProvisionArgs| build_config(a, "u").unwrap().signed_escalate;
+        let base = &["--no-wifi"];
+        assert!(!cfg(&parse(base)));
+        assert!(cfg(&parse(&["--no-wifi", "--signed-escalate"])));
+        assert!(!cfg(&parse(&["--no-wifi", "--no-signed-escalate"])));
+        assert!(!cfg(&parse(&[
+            "--no-wifi",
+            "--signed-escalate",
+            "--no-signed-escalate"
+        ])));
+    }
 
     #[test]
     fn provision_defer_zero_means_none() {

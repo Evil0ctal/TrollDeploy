@@ -467,3 +467,10 @@ async fn resume_requires_supervised() {
     // The supervised precondition gates before the readiness wait.
     assert_eq!(rig.readiness.calls.load(Ordering::SeqCst), 0);
 }
+
+#[test]
+fn provision_config_defaults_to_baseline_escalate_and_no_autolock() {
+    let d = ProvisionConfig::default();
+    assert!(!d.signed_escalate, "shipped default is the baseline escalate path");
+    assert!(!d.try_autolock_never, "auto-lock-never is never on by default");
+}

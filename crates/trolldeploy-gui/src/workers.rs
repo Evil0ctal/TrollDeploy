@@ -193,6 +193,9 @@ pub fn format_install_event(ev: &InstallEvent) -> String {
         InstallEvent::SkippedAlreadyInstalled { bundle_name } => {
             format!("[skip] helper already installed in {bundle_name}")
         }
+        InstallEvent::ReinstallProceeding => {
+            "[probe] skipped under reinstall; proceeding to restore".to_string()
+        }
         InstallEvent::Unsupported { message } => format!("[unsupported] {message}"),
         InstallEvent::RestoreStart => "[restore] sending sparse MobileBackup2".to_string(),
         InstallEvent::RestoreComplete => "[restore] device accepted restore".to_string(),

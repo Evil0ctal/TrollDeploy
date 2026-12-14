@@ -72,6 +72,9 @@ pub enum InstallEvent {
     ProbeFailed { message: String },
     /// Helper already present and `reinstall == false`; no restore is sent.
     SkippedAlreadyInstalled { bundle_name: String },
+    /// `--reinstall` set: the install probe is bypassed and a restore is
+    /// always attempted (then verified).
+    ReinstallProceeding,
     /// Device outside the supported build window; no restore is sent.
     Unsupported { message: String },
     /// About to send the sparse restore.
@@ -88,7 +91,10 @@ pub enum InstallEvent {
     /// reading that pre-reboot `installd` timing makes non-authoritative — but
     /// the pipeline did not fail. A confirmed-stock reading after a reboot does
     /// not reach here; it surfaces as [`Error::RestoreNotApplied`].
-    RestoreVerified { bundle_name: String, confirmed: bool },
+    RestoreVerified {
+        bundle_name: String,
+        confirmed: bool,
+    },
 }
 
 /// Terminal outcome of one pipeline attempt.
@@ -157,25 +163,12 @@ where
         via,
     });
 
-    match probe::probe_installed(&handle, app).await {
-        Ok(true) if !opts.reinstall => {
-            on_event(InstallEvent::ProbeResult {
-                already_installed: true,
-            });
-            on_event(InstallEvent::SkippedAlreadyInstalled {
-                bundle_name: app.bundle_name.clone(),
-            });
-            return Ok(PipelineOutcome::Skipped);
-        }
-        Ok(true) => on_event(InstallEvent::ProbeResult {
-            already_installed: true,
-        }),
-        Ok(false) => on_event(InstallEvent::ProbeResult {
-            already_installed: false,
-        }),
-        Err(e) => on_event(InstallEvent::ProbeFailed {
-            message: e.to_string(),
-        }),
+    let decision = preflight(opts.reinstall, &app.bundle_name, on_event, || {
+        probe::probe_installed(&handle, app)
+    })
+    .await;
+    if decision == Preflight::Skip {
+        return Ok(PipelineOutcome::Skipped);
     }
 
     let helper = helper::resolve(opts.helper.as_deref(), opts.helper_unverified).await?;
@@ -234,13 +227,9 @@ where
         // No reboot: single-shot verify on the still-live handle. Pre-reboot
         // `installd` timing is validated on-device in P6, so a stock reading
         // here is reported as unverified, never a hard `RestoreNotApplied`.
-        verify_restore_landed(
-            &container_uuid,
-            false,
-            1,
-            Duration::ZERO,
-            || installation_proxy::list_system_apps(&handle),
-        )
+        verify_restore_landed(&container_uuid, false, 1, Duration::ZERO, || {
+            installation_proxy::list_system_apps(&handle)
+        })
         .await?
     };
 
@@ -249,6 +238,59 @@ where
         confirmed: outcome == VerifyOutcome::Verified,
     });
     verify_result(outcome, &bundle_name)
+}
+
+/// What the pre-install step decided.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Preflight {
+    /// Helper already present and not reinstalling; do not restore.
+    Skip,
+    /// Go on to resolve the helper and restore.
+    Proceed,
+}
+
+/// Pre-install step. Under `--reinstall` the probe is never invoked (neither
+/// a stale sentinel nor a transient empty browse may influence the forced
+/// restore); otherwise probe and skip when the helper is already present
+/// (fail-open on probe error).
+async fn preflight<F, P, Fut>(
+    reinstall: bool,
+    bundle_name: &str,
+    on_event: &F,
+    probe: P,
+) -> Preflight
+where
+    F: Fn(InstallEvent) + Send + Sync + ?Sized,
+    P: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<bool>>,
+{
+    if reinstall {
+        on_event(InstallEvent::ReinstallProceeding);
+        return Preflight::Proceed;
+    }
+    match probe().await {
+        Ok(true) => {
+            on_event(InstallEvent::ProbeResult {
+                already_installed: true,
+            });
+            on_event(InstallEvent::SkippedAlreadyInstalled {
+                bundle_name: bundle_name.to_string(),
+            });
+            Preflight::Skip
+        }
+        Ok(false) => {
+            on_event(InstallEvent::ProbeResult {
+                already_installed: false,
+            });
+            Preflight::Proceed
+        }
+        Err(e) => {
+            on_event(InstallEvent::ProbeFailed {
+                message: e.to_string(),
+            });
+            Preflight::Proceed
+        }
+    }
 }
 
 /// How many times the post-reboot usbmux reconnect is retried.
@@ -391,8 +433,8 @@ mod tests {
     use std::time::Duration;
 
     use super::{
-        verify_outcome, verify_restore_landed, verify_result, PipelineOutcome, ProbeVerdict,
-        SystemApp, VerifyOutcome,
+        preflight, verify_outcome, verify_restore_landed, verify_result, InstallEvent,
+        PipelineOutcome, Preflight, ProbeVerdict, SystemApp, VerifyOutcome,
     };
     use crate::error::Error;
 
@@ -471,11 +513,10 @@ mod tests {
     async fn canary_ok_but_container_stock_after_reboot_is_restore_not_applied() {
         // Mirrors install_one's reboot path: restore "succeeded" (canary) yet
         // the slot is still stock → RestoreNotApplied, not Installed.
-        let outcome = verify_restore_landed(U, true, 1, Duration::ZERO, || async {
-            Ok(stock_tips())
-        })
-        .await
-        .expect("verification itself must not error on a readable list");
+        let outcome =
+            verify_restore_landed(U, true, 1, Duration::ZERO, || async { Ok(stock_tips()) })
+                .await
+                .expect("verification itself must not error on a readable list");
         assert_eq!(outcome, VerifyOutcome::NotApplied);
         assert!(matches!(
             verify_result(outcome, "Tips.app"),
@@ -485,11 +526,10 @@ mod tests {
 
     #[tokio::test]
     async fn restore_that_lands_after_reboot_is_installed() {
-        let outcome = verify_restore_landed(U, true, 1, Duration::ZERO, || async {
-            Ok(helper_tips())
-        })
-        .await
-        .unwrap();
+        let outcome =
+            verify_restore_landed(U, true, 1, Duration::ZERO, || async { Ok(helper_tips()) })
+                .await
+                .unwrap();
         assert_eq!(outcome, VerifyOutcome::Verified);
         assert!(matches!(
             verify_result(outcome, "Tips.app"),
@@ -499,11 +539,10 @@ mod tests {
 
     #[tokio::test]
     async fn no_reboot_stock_container_does_not_hard_fail() {
-        let outcome = verify_restore_landed(U, false, 1, Duration::ZERO, || async {
-            Ok(stock_tips())
-        })
-        .await
-        .unwrap();
+        let outcome =
+            verify_restore_landed(U, false, 1, Duration::ZERO, || async { Ok(stock_tips()) })
+                .await
+                .unwrap();
         assert_eq!(outcome, VerifyOutcome::Unverified);
         assert!(matches!(
             verify_result(outcome, "Tips.app"),
@@ -540,7 +579,11 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(outcome, VerifyOutcome::Verified);
-        assert_eq!(calls.get(), 3, "should stop polling as soon as the id flips");
+        assert_eq!(
+            calls.get(),
+            3,
+            "should stop polling as soon as the id flips"
+        );
         assert!(matches!(
             verify_result(outcome, "Tips.app"),
             Ok(PipelineOutcome::Installed)
@@ -564,5 +607,54 @@ mod tests {
             verify_result(outcome, "Tips.app"),
             Err(Error::RestoreNotApplied { .. })
         ));
+    }
+
+    // --- preflight (probe bypass under --reinstall) -------------------------
+
+    fn run_preflight(
+        reinstall: bool,
+        probe_result: crate::error::Result<bool>,
+    ) -> (Preflight, u32, Vec<String>) {
+        let calls = Cell::new(0u32);
+        let events = std::sync::Mutex::new(Vec::new());
+        let on_event = |e: InstallEvent| events.lock().unwrap().push(format!("{e:?}"));
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let d = rt.block_on(preflight(reinstall, "Tips.app", &on_event, || {
+            calls.set(calls.get() + 1);
+            std::future::ready(probe_result)
+        }));
+        (d, calls.get(), events.into_inner().unwrap())
+    }
+
+    #[test]
+    fn reinstall_skips_probe_and_always_restores() {
+        // Even a probe that would say "already installed" must not be consulted.
+        let (d, calls, events) = run_preflight(true, Ok(true));
+        assert_eq!(
+            calls, 0,
+            "probe_installed must not be called under --reinstall"
+        );
+        assert_eq!(d, Preflight::Proceed);
+        assert_eq!(events, vec!["ReinstallProceeding".to_string()]);
+    }
+
+    #[test]
+    fn plain_run_already_installed_skips_without_reinstall_event() {
+        let (d, calls, events) = run_preflight(false, Ok(true));
+        assert_eq!(calls, 1);
+        assert_eq!(d, Preflight::Skip);
+        assert!(events
+            .iter()
+            .any(|e| e.starts_with("SkippedAlreadyInstalled")));
+        assert!(!events.iter().any(|e| e.contains("ReinstallProceeding")));
+    }
+
+    #[test]
+    fn plain_run_probe_error_fails_open() {
+        let (d, _, events) = run_preflight(false, Err(Error::Transport("x".into())));
+        assert_eq!(d, Preflight::Proceed);
+        assert!(events.iter().any(|e| e.starts_with("ProbeFailed")));
     }
 }

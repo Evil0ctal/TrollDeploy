@@ -658,16 +658,15 @@ impl InstallSink<'_> {
             InstallEvent::ProbeResult { already_installed } => {
                 self.stage("probing helper");
                 em.emit(self.udid, Event::ProbeResult { already_installed });
-                if already_installed {
-                    // Only reached when --reinstall is set; the skipped
-                    // branch below never fires in that case.
-                    log_plain(
-                        self.ctx,
-                        self.batch_mode,
-                        self.udid,
-                        "probe: already installed; proceeding under --reinstall",
-                    );
-                }
+            }
+            InstallEvent::ReinstallProceeding => {
+                self.stage("reinstalling helper");
+                log_plain(
+                    self.ctx,
+                    self.batch_mode,
+                    self.udid,
+                    REINSTALL_PROCEEDING_MSG,
+                );
             }
             InstallEvent::ProbeFailed { message } => {
                 // Fail-open per Design §7.2a.
@@ -744,6 +743,18 @@ impl InstallSink<'_> {
     }
 }
 
+/// Log line for `--reinstall` bypassing the install probe. Emitted only from
+/// [`InstallEvent::ReinstallProceeding`], never from a probe result.
+const REINSTALL_PROCEEDING_MSG: &str = "proceeding under --reinstall (probe bypassed)";
+
+/// Plain-log line a probe-phase event produces, if any.
+fn probe_phase_log_line(ev: &InstallEvent) -> Option<&'static str> {
+    match ev {
+        InstallEvent::ReinstallProceeding => Some(REINSTALL_PROCEEDING_MSG),
+        _ => None,
+    }
+}
+
 /// Emit a plain stderr line (suppressed in JSON mode), prefixed with the
 /// short UDID when the batch holds more than one device.
 ///
@@ -780,6 +791,24 @@ fn log_persistent(ctx: &Ctx, batch_mode: bool, udid: &str, msg: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_run_does_not_log_proceeding_under_reinstall() {
+        // A plain already-installed run emits ProbeResult then Skipped; neither
+        // may produce the "proceeding under --reinstall" line.
+        for ev in [
+            InstallEvent::ProbeResult {
+                already_installed: true,
+            },
+            InstallEvent::SkippedAlreadyInstalled {
+                bundle_name: "Tips.app".into(),
+            },
+        ] {
+            assert_eq!(probe_phase_log_line(&ev), None);
+        }
+        let line = probe_phase_log_line(&InstallEvent::ReinstallProceeding).unwrap();
+        assert!(line.contains("proceeding under --reinstall"));
+    }
 
     #[test]
     fn short_udid_truncates_to_seven() {

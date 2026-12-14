@@ -1,0 +1,4 @@
+[submodule "vendor/idevice"]
+	path = vendor/idevice
+	url = https://github.com/Evil0ctal/idevice.git
+	branch = feat/phase5

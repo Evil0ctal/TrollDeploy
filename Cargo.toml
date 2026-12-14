@@ -1,5 +1,6 @@
 [workspace]
 members = ["crates/*"]
+exclude = ["vendor"]
 resolver = "2"
 
 [workspace.package]
@@ -15,3 +16,4 @@ keywords = ["ios", "trollstore", "usb", "idevice", "installer"]
 [workspace.dependencies]
 # Version must match [workspace.package] version; bumped by release-please.
 trolldeploy-core = { path = "crates/trolldeploy-core", version = "0.3.1" }
+idevice = { path = "vendor/idevice/idevice", default-features = false, features = ["ring", "usbmuxd", "installation_proxy", "mobilebackup2", "diagnostics_relay", "pair", "mobileactivationd"] }

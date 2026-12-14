@@ -187,6 +187,27 @@ mod tests {
         }
     }
 
+    /// Sets an env var and restores the previous value on drop (even on panic).
+    struct EnvGuard {
+        key: &'static str,
+        prev: Option<std::ffi::OsString>,
+    }
+    impl EnvGuard {
+        fn set(key: &'static str, val: &std::path::Path) -> Self {
+            let prev = std::env::var_os(key);
+            std::env::set_var(key, val);
+            Self { key, prev }
+        }
+    }
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            match &self.prev {
+                Some(v) => std::env::set_var(self.key, v),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+
     fn fixture() -> (tempfile::TempDir, Arc<MemoryStore>, WifiStore) {
         let dir = tempfile::tempdir().unwrap();
         let mem = Arc::new(MemoryStore::new());
@@ -253,23 +274,27 @@ mod tests {
         // the GUI store must have used exactly that account.
         let cli_account = keychain_account_for_ssid("Home");
         assert_eq!(mem.get(&cli_account).unwrap().as_deref(), Some("hunter2"));
-        // And a secret written the CLI way is visible through the GUI store.
-        mem.set(&keychain_account_for_ssid("Cafe"), "latte").unwrap();
-        store
-            .add(SavedWifiMeta { ssid: "Cafe".into(), encryption: WifiEncryption::Wpa }, "latte")
-            .unwrap();
-        assert_eq!(store.resolve("Cafe").unwrap().password.as_deref(), Some("latte"));
+        // A secret written the CLI way (seed only, no GUI add) must be found
+        // by the GUI store through the same account. Write metadata only,
+        // so `add` cannot overwrite the seeded secret.
+        mem.set(&keychain_account_for_ssid("Cafe"), "seeded-by-cli").unwrap();
+        let mut metas = store.list().unwrap();
+        metas.push(SavedWifiMeta { ssid: "Cafe".into(), encryption: WifiEncryption::Wpa });
+        store.save(&metas).unwrap();
+        assert_eq!(
+            store.resolve("Cafe").unwrap().password.as_deref(),
+            Some("seeded-by-cli")
+        );
     }
 
     #[test]
     fn missing_file_is_empty_and_new_honors_config_dir_env() {
         let dir = tempfile::tempdir().unwrap();
-        // Only test in this crate touching the env var.
-        std::env::set_var("TROLLDEPLOY_CONFIG_DIR", dir.path());
+        // Only test in this crate touching the env var; guard restores it on panic.
+        let _guard = EnvGuard::set("TROLLDEPLOY_CONFIG_DIR", dir.path());
         let store = WifiStore::new().unwrap();
         assert_eq!(store.path, dir.path().join(FILE_NAME));
         assert!(store.list().unwrap().is_empty());
-        std::env::remove_var("TROLLDEPLOY_CONFIG_DIR");
     }
 
     #[test]

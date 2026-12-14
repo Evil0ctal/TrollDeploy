@@ -23,6 +23,7 @@ pub enum ProvisionState {
     Idle,
     GateBlocked {
         reason: String,
+        consented: bool,
     },
     #[default]
     AwaitingConsent,
@@ -37,8 +38,10 @@ pub enum ProvisionState {
     Done {
         summary: String,
     },
+    /// `consented`: whether consent stood at failure, so retry can't skip the gate.
     Failed {
         message: String,
+        consented: bool,
     },
 }
 
@@ -68,22 +71,75 @@ fn summarize(report: &ProvisionReport) -> String {
     )
 }
 
+/// Whether banner consent stands in `state`.
+fn consented(state: &ProvisionState) -> bool {
+    match state {
+        ProvisionState::AwaitingConsent => false,
+        ProvisionState::GateBlocked { consented, .. }
+        | ProvisionState::Failed { consented, .. } => *consented,
+        _ => true,
+    }
+}
+
+/// True for the states that are actively provisioning the device.
+fn is_active(state: &ProvisionState) -> bool {
+    use ProvisionState as S;
+    matches!(
+        state,
+        S::Activating | S::Supervising | S::PushingProfiles | S::Rebooting | S::InstallingHelper
+    )
+}
+
 /// Pure state transition for the Provision panel.
+///
+/// This reducer is the source of truth for consent: no event can move an
+/// unconsented state into an active/provisioning state.
 pub fn apply_event(state: &mut ProvisionState, event: ProvisionEvent) {
     use ProvisionState as S;
+    let has_consent = consented(state);
     let next = match (&*state, event) {
-        (_, ProvisionEvent::Failed(message)) => Some(S::Failed { message }),
+        (_, ProvisionEvent::Failed(message)) => Some(S::Failed {
+            message,
+            consented: has_consent,
+        }),
         (_, ProvisionEvent::GateProbed(SetupGate::AlreadyActivated(reason))) => {
-            Some(S::GateBlocked { reason })
+            Some(S::GateBlocked {
+                reason,
+                consented: has_consent,
+            })
         }
-        (S::GateBlocked { .. }, ProvisionEvent::GateProbed(_)) => Some(S::AwaitingConsent),
+        (S::GateBlocked { consented, .. }, ProvisionEvent::GateProbed(_)) => Some(if *consented {
+            S::Idle
+        } else {
+            S::AwaitingConsent
+        }),
         (S::AwaitingConsent, ProvisionEvent::ConsentChanged(true)) => Some(S::Idle),
-        (S::Idle | S::Failed { .. }, ProvisionEvent::ConsentChanged(false)) => {
-            Some(S::AwaitingConsent)
+        (S::Idle, ProvisionEvent::ConsentChanged(false)) => Some(S::AwaitingConsent),
+        (S::Failed { message, .. }, ProvisionEvent::ConsentChanged(c)) => Some(S::Failed {
+            message: message.clone(),
+            consented: c,
+        }),
+        (S::GateBlocked { reason, .. }, ProvisionEvent::ConsentChanged(c)) => {
+            Some(S::GateBlocked {
+                reason: reason.clone(),
+                consented: c,
+            })
         }
-        (S::Idle | S::Failed { .. }, ProvisionEvent::Start) => Some(S::Activating),
+        (
+            S::Idle
+            | S::Failed {
+                consented: true, ..
+            },
+            ProvisionEvent::Start,
+        ) => Some(S::Activating),
+        (
+            S::Failed {
+                consented: false, ..
+            },
+            ProvisionEvent::Start,
+        ) => Some(S::AwaitingConsent),
         (S::AwaitingConsent, ProvisionEvent::Start) => Some(S::AwaitingConsent),
-        (_, ProvisionEvent::Stage(stage)) => match stage {
+        (cur, ProvisionEvent::Stage(stage)) if is_active(cur) => match stage {
             ProvisionStage::Preflight | ProvisionStage::Activating => Some(S::Activating),
             ProvisionStage::Supervising => Some(S::Supervising),
             ProvisionStage::PushingProfiles => Some(S::PushingProfiles),
@@ -95,11 +151,11 @@ pub fn apply_event(state: &mut ProvisionState, event: ProvisionEvent) {
                 summary: "Provisioning finished.".to_owned(),
             }),
         },
-        (_, ProvisionEvent::StageAComplete(_)) => Some(S::AwaitingResume {
+        (cur, ProvisionEvent::StageAComplete(_)) if is_active(cur) => Some(S::AwaitingResume {
             instruction: ONE_TAP_INSTRUCTION.to_owned(),
         }),
         (S::AwaitingResume { .. }, ProvisionEvent::Resume) => Some(S::InstallingHelper),
-        (_, ProvisionEvent::Done(report)) => Some(S::Done {
+        (cur, ProvisionEvent::Done(report)) if is_active(cur) => Some(S::Done {
             summary: summarize(&report),
         }),
         _ => None,
@@ -159,7 +215,7 @@ impl ProvisionPanel {
         ));
         ui.add_space(6.0);
 
-        if let ProvisionState::GateBlocked { reason } = &state.provision {
+        if let ProvisionState::GateBlocked { reason, .. } = &state.provision {
             ui.colored_label(
                 egui::Color32::from_rgb(0xb2, 0x22, 0x22),
                 format!(
@@ -232,7 +288,7 @@ impl ProvisionPanel {
             ProvisionState::Idle
             | ProvisionState::AwaitingConsent
             | ProvisionState::Failed { .. } => {
-                if let ProvisionState::Failed { message } = &state.provision {
+                if let ProvisionState::Failed { message, .. } = &state.provision {
                     ui.colored_label(
                         egui::Color32::from_rgb(0xb2, 0x22, 0x22),
                         format!("Failed: {message}"),
@@ -355,7 +411,8 @@ mod tests {
         assert_eq!(
             s,
             S::GateBlocked {
-                reason: "Activated".into()
+                reason: "Activated".into(),
+                consented: true
             }
         );
     }
@@ -415,7 +472,7 @@ mod tests {
             (ProvisionStage::Postflight, S::InstallingHelper),
         ];
         for (stage, want) in cases {
-            let mut s = S::Idle;
+            let mut s = S::Activating;
             apply_event(&mut s, ProvisionEvent::Stage(stage));
             assert_eq!(s, want);
         }
@@ -438,7 +495,8 @@ mod tests {
             assert_eq!(
                 s,
                 S::Failed {
-                    message: "boom".into()
+                    message: "boom".into(),
+                    consented: true
                 }
             );
         }
@@ -453,5 +511,69 @@ mod tests {
         };
         assert!(summary.contains("supervised: yes"));
         assert!(summary.contains("helper installed: yes"));
+    }
+
+    #[test]
+    fn start_from_failed_without_consent_does_not_activate() {
+        let mut s = S::AwaitingConsent;
+        apply_event(&mut s, ProvisionEvent::Failed("probe".into()));
+        apply_event(&mut s, ProvisionEvent::Start);
+        assert_eq!(s, S::AwaitingConsent);
+    }
+
+    #[test]
+    fn start_from_failed_after_consent_reactivates() {
+        let mut s = ready();
+        apply_event(&mut s, ProvisionEvent::Failed("x".into()));
+        apply_event(&mut s, ProvisionEvent::Start);
+        assert_eq!(s, S::Activating);
+        let mut t = S::AwaitingConsent;
+        apply_event(&mut t, ProvisionEvent::Failed("x".into()));
+        apply_event(&mut t, ProvisionEvent::ConsentChanged(true));
+        apply_event(&mut t, ProvisionEvent::Start);
+        assert_eq!(t, S::Activating);
+    }
+
+    #[test]
+    fn stray_stage_from_awaiting_consent_is_ignored() {
+        let blocked = S::GateBlocked {
+            reason: "r".into(),
+            consented: false,
+        };
+        for start in [S::AwaitingConsent, blocked, S::Idle] {
+            for stage in [
+                ProvisionStage::Activating,
+                ProvisionStage::Supervising,
+                ProvisionStage::Rebooting,
+            ] {
+                let mut s = start.clone();
+                apply_event(&mut s, ProvisionEvent::Stage(stage));
+                assert_eq!(s, start);
+            }
+        }
+    }
+
+    #[test]
+    fn gate_unblock_preserves_consent() {
+        let mut s = ready();
+        apply_event(
+            &mut s,
+            ProvisionEvent::GateProbed(SetupGate::AlreadyActivated("a".into())),
+        );
+        apply_event(
+            &mut s,
+            ProvisionEvent::GateProbed(SetupGate::FreshUnactivated),
+        );
+        assert_eq!(s, S::Idle);
+        let mut t = S::AwaitingConsent;
+        apply_event(
+            &mut t,
+            ProvisionEvent::GateProbed(SetupGate::AlreadyActivated("a".into())),
+        );
+        apply_event(
+            &mut t,
+            ProvisionEvent::GateProbed(SetupGate::FreshUnactivated),
+        );
+        assert_eq!(t, S::AwaitingConsent);
     }
 }

@@ -40,16 +40,12 @@ fn forward_stage(emit: Emit<'_>, stage: ProvisionStage) {
     }
 }
 
-/// Render a provision failure for the UI (no secrets: error text never carries them).
+/// Render a provision failure for the UI. The error Display already carries any
+/// recovery instruction (e.g. the one-tap Setup Assistant hint), so the UI shows
+/// it once with a single consistent phrasing. No secrets: error text never
+/// carries them.
 fn failure_message(e: &ProvisionError) -> String {
-    let base = e.to_string();
-    if matches!(e, ProvisionError::McInstallUnavailableAtSetupBuddy(_)) {
-        format!(
-            "{base} Tap past the first Setup Assistant screen (\"Set Up Manually\") once, then try again."
-        )
-    } else {
-        base
-    }
+    e.to_string()
 }
 
 /// Stage A shim: supervise + reboot; ends with `StageAComplete` or `Failed`.
@@ -201,11 +197,13 @@ pub fn spawn_resume_provision(
     handle.spawn(async move {
         let emit = |ev: ProvisionEvent| notifier.emit(UiEvent::Provision(ev));
         // The saved network only feeds Stage B's postflight profile check.
+        // `signed_escalate = false` matches Stage A (`start`): Stage B never reads
+        // the flag (escalation is Stage-A only), so the baseline default is correct.
         let config = match build_config(
             &udid,
             wifi_ssid.as_deref(),
             Some(DEFER_UPDATES_DAYS),
-            true,
+            false,
             true,
         ) {
             Ok(c) => c,

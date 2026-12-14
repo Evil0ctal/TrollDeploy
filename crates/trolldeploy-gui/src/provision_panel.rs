@@ -6,9 +6,10 @@
 
 use eframe::egui;
 use trolldeploy_provision::supervise::{ProvisionReport, ProvisionStage};
-use trolldeploy_provision::types::SetupGate;
+use trolldeploy_provision::types::{SetupGate, WifiEncryption};
 
 use crate::state::AppState;
+use crate::wifi_store::{add_saved, refresh_into, remove_saved, SavedWifiMeta};
 
 /// One-tap instruction shown while waiting for the operator.
 pub const ONE_TAP_INSTRUCTION: &str = "On the device, press Next (or Continue) once on the \
@@ -129,6 +130,15 @@ pub fn apply_event(state: &mut ProvisionState, event: ProvisionEvent) {
         } else {
             S::AwaitingConsent
         }),
+        // Defense in depth: a fresh/resumable gate probe reaching a terminal
+        // state must never strand the panel (the pre-fix dead-end). Return to
+        // AwaitingConsent — consent is re-confirmed per device. The AppState
+        // device-scoping reset is the primary path; this guarantees no dead-end
+        // regardless of how the probe is delivered.
+        (
+            S::Done { .. } | S::Failed { .. },
+            ProvisionEvent::GateProbed(SetupGate::FreshUnactivated | SetupGate::Resumable(_)),
+        ) => Some(S::AwaitingConsent),
         (S::AwaitingConsent, ProvisionEvent::ConsentChanged(true)) => Some(S::Idle),
         (S::Idle, ProvisionEvent::ConsentChanged(false)) => Some(S::AwaitingConsent),
         (S::Failed { message, .. }, ProvisionEvent::ConsentChanged(c)) => Some(S::Failed {
@@ -195,11 +205,64 @@ pub trait ProvisionWorker {
     fn resume(&self, udid: &str, ssid: Option<&str>);
 }
 
+/// Device a flow action (Stage A start, resume) targets: the flow's bound
+/// device (`provision_udid`), never the live list selection. This is what keeps
+/// a resume aimed at the device Stage A supervised even if the operator clicks
+/// another device mid-flow (finding F1).
+#[must_use]
+pub fn flow_target(state: &AppState) -> Option<String> {
+    state.provision_udid.clone()
+}
+
+/// Encryption choices offered in the add-network form, in UI order.
+const WIFI_ENCRYPTIONS: [WifiEncryption; 6] = [
+    WifiEncryption::Wpa2,
+    WifiEncryption::Wpa3,
+    WifiEncryption::Wpa,
+    WifiEncryption::Wep,
+    WifiEncryption::None,
+    WifiEncryption::Any,
+];
+
+fn encryption_label(e: WifiEncryption) -> &'static str {
+    match e {
+        WifiEncryption::None => "Open (no password)",
+        WifiEncryption::Wep => "WEP",
+        WifiEncryption::Wpa => "WPA",
+        WifiEncryption::Wpa2 => "WPA2",
+        WifiEncryption::Wpa3 => "WPA3",
+        WifiEncryption::Any => "Any",
+    }
+}
+
 /// UI-only panel state (the flow state lives in `AppState::provision`).
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct ProvisionPanel {
+    /// Banner-consent checkbox; reset per bound device so each device confirms.
     consent: bool,
+    /// Saved network selected to pre-join (by SSID), or `None` for no Wi-Fi.
     ssid: Option<String>,
+    /// The device `consent`/`ssid` were last synced to; detects a device change.
+    bound_udid: Option<String>,
+    /// Add-network form: SSID being entered.
+    new_ssid: String,
+    /// Add-network form: password being entered (masked; keychain-only).
+    new_password: String,
+    /// Add-network form: chosen encryption.
+    new_encryption: WifiEncryption,
+}
+
+impl Default for ProvisionPanel {
+    fn default() -> Self {
+        Self {
+            consent: false,
+            ssid: None,
+            bound_udid: None,
+            new_ssid: String::new(),
+            new_password: String::new(),
+            new_encryption: WifiEncryption::Wpa2,
+        }
+    }
 }
 
 impl ProvisionPanel {
@@ -211,7 +274,11 @@ impl ProvisionPanel {
         worker: &dyn ProvisionWorker,
     ) {
         ui.heading("Provision");
-        let Some(udid) = state.selected.clone() else {
+        // Operate on the flow's bound device, not the live selection, so a
+        // resume cannot be misdirected if the operator clicks another device
+        // mid-flow (F1). When no flow is busy, `provision_udid` tracks the
+        // selection (kept in sync by the app each frame).
+        let Some(udid) = flow_target(state) else {
             ui.label(
                 egui::RichText::new("Select a device on the left.")
                     .italics()
@@ -219,6 +286,12 @@ impl ProvisionPanel {
             );
             return;
         };
+        // A change of bound device resets the per-device UI: each device must
+        // re-confirm the supervision banner consent.
+        if self.bound_udid.as_deref() != Some(udid.as_str()) {
+            self.bound_udid = Some(udid.clone());
+            self.consent = false;
+        }
         ui.label(format!(
             "Device: {}",
             udid.chars().take(7).collect::<String>()
@@ -243,21 +316,98 @@ impl ProvisionPanel {
         self.render_progress(ui, state, &udid, worker);
     }
 
-    fn render_wifi(&mut self, ui: &mut egui::Ui, state: &AppState) {
+    fn render_wifi(&mut self, ui: &mut egui::Ui, state: &mut AppState) {
         ui.strong("Wi-Fi network");
-        if state.saved_wifi.is_empty() {
-            ui.label(egui::RichText::new("No saved networks.").italics().weak());
-            return;
+        if let Some(err) = &state.wifi_error {
+            ui.colored_label(egui::Color32::from_rgb(0xb2, 0x22, 0x22), err);
         }
-        let current = self.ssid.clone().unwrap_or_else(|| "(none)".to_owned());
-        egui::ComboBox::from_id_salt("provision-wifi")
-            .selected_text(current)
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.ssid, None, "(none)");
-                for net in &state.saved_wifi {
-                    ui.selectable_value(&mut self.ssid, Some(net.ssid.clone()), &net.ssid);
+
+        // Defer the mutating actions until after the read-only combo closure so
+        // they do not fight the borrow of `state.saved_wifi`.
+        let mut remove_ssid: Option<String> = None;
+        let mut do_add = false;
+
+        if state.saved_wifi.is_empty() {
+            ui.label(
+                egui::RichText::new("No saved networks. Add one below (or via the CLI).")
+                    .italics()
+                    .weak(),
+            );
+        } else {
+            let current = self.ssid.clone().unwrap_or_else(|| "(none)".to_owned());
+            egui::ComboBox::from_id_salt("provision-wifi")
+                .selected_text(current)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.ssid, None, "(none)");
+                    for net in &state.saved_wifi {
+                        ui.selectable_value(&mut self.ssid, Some(net.ssid.clone()), &net.ssid);
+                    }
+                });
+            if let Some(sel) = self.ssid.clone() {
+                if ui.button(format!("Remove \"{sel}\"")).clicked() {
+                    remove_ssid = Some(sel);
                 }
+            }
+        }
+
+        ui.collapsing("Add a network", |ui| {
+            ui.horizontal(|ui| {
+                ui.label("SSID");
+                ui.text_edit_singleline(&mut self.new_ssid);
             });
+            ui.horizontal(|ui| {
+                ui.label("Password");
+                // Masked: the cleartext is only ever handed to the keychain,
+                // never logged, shown, or written to the TOML metadata.
+                ui.add(egui::TextEdit::singleline(&mut self.new_password).password(true));
+            });
+            egui::ComboBox::from_id_salt("provision-wifi-add-enc")
+                .selected_text(encryption_label(self.new_encryption))
+                .show_ui(ui, |ui| {
+                    for enc in WIFI_ENCRYPTIONS {
+                        ui.selectable_value(&mut self.new_encryption, enc, encryption_label(enc));
+                    }
+                });
+            let can_add = !self.new_ssid.trim().is_empty();
+            if ui
+                .add_enabled(can_add, egui::Button::new("Add network"))
+                .clicked()
+            {
+                do_add = true;
+            }
+            ui.label(
+                egui::RichText::new("Passwords are stored in your OS keychain, never on disk.")
+                    .weak()
+                    .small(),
+            );
+        });
+
+        if do_add {
+            let meta = SavedWifiMeta {
+                ssid: self.new_ssid.trim().to_owned(),
+                encryption: self.new_encryption,
+            };
+            match add_saved(meta, &self.new_password) {
+                Ok(()) => {
+                    // Wipe the secret from the field as soon as it reaches the keychain.
+                    self.new_password.clear();
+                    self.new_ssid.clear();
+                    refresh_into(&mut state.saved_wifi, &mut state.wifi_error);
+                }
+                Err(e) => state.wifi_error = Some(e),
+            }
+        }
+        if let Some(ssid) = remove_ssid {
+            match remove_saved(&ssid) {
+                Ok(()) => {
+                    if self.ssid.as_deref() == Some(ssid.as_str()) {
+                        self.ssid = None;
+                    }
+                    refresh_into(&mut state.saved_wifi, &mut state.wifi_error);
+                }
+                Err(e) => state.wifi_error = Some(e),
+            }
+        }
     }
 
     fn render_consent(&mut self, ui: &mut egui::Ui, state: &mut AppState) {
@@ -563,6 +713,49 @@ mod tests {
                 let mut s = start.clone();
                 apply_event(&mut s, ProvisionEvent::Stage(stage));
                 assert_eq!(s, start);
+            }
+        }
+    }
+
+    #[test]
+    fn flow_target_is_the_bound_device_not_the_live_selection() {
+        use crate::state::AppState;
+        // A resume is pending for device A, but the operator clicked device B.
+        let state = AppState {
+            selected: Some("device-B".into()),
+            provision_udid: Some("device-A".into()),
+            provision: S::AwaitingResume {
+                instruction: "tap".into(),
+            },
+            ..Default::default()
+        };
+        // The flow — and therefore the resume dispatch — must target A, not B.
+        assert_eq!(flow_target(&state).as_deref(), Some("device-A"));
+        assert_ne!(flow_target(&state), state.selected);
+    }
+
+    #[test]
+    fn terminal_state_unblocked_by_fresh_or_resumable_probe() {
+        for terminal in [
+            S::Done {
+                summary: "done".into(),
+            },
+            S::Failed {
+                message: "boom".into(),
+                consented: true,
+            },
+        ] {
+            for gate in [
+                SetupGate::FreshUnactivated,
+                SetupGate::Resumable("Activated".into()),
+            ] {
+                let mut s = terminal.clone();
+                apply_event(&mut s, ProvisionEvent::GateProbed(gate));
+                assert_eq!(
+                    s,
+                    S::AwaitingConsent,
+                    "terminal state was stranded on a fresh/resumable probe"
+                );
             }
         }
     }

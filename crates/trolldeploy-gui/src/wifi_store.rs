@@ -8,9 +8,6 @@
 //! the same service/account scheme the CLI uses, so both front ends see the
 //! same saved networks' secrets.
 
-// Consumed by the Provision panel in a later task.
-#![allow(dead_code)]
-
 use std::path::PathBuf;
 
 use anyhow::{anyhow, Context, Result};
@@ -166,6 +163,45 @@ impl WifiStore {
         let mut metas = self.load()?;
         metas.retain(|m| m.ssid != ssid);
         self.save(&metas)
+    }
+}
+
+/// Load every saved network (metadata only) through the production store.
+///
+/// On failure returns a short, user-facing message (no secrets: `list` reads
+/// only the TOML metadata, never the keychain).
+pub fn load_saved() -> Result<Vec<SavedWifiMeta>, String> {
+    WifiStore::new()
+        .and_then(|store| store.list())
+        .map_err(|e| format!("Could not read saved Wi-Fi networks: {e}"))
+}
+
+/// Save (or replace) a network. The `password` is handed only to the keychain
+/// via [`WifiStore::add`]; it is never returned, logged, or written to the TOML,
+/// and the error message below carries no secret.
+pub fn add_saved(meta: SavedWifiMeta, password: &str) -> Result<(), String> {
+    WifiStore::new()
+        .and_then(|store| store.add(meta, password))
+        .map_err(|e| format!("Could not save the Wi-Fi network: {e}"))
+}
+
+/// Remove a saved network (metadata entry and keychain secret).
+pub fn remove_saved(ssid: &str) -> Result<(), String> {
+    WifiStore::new()
+        .and_then(|store| store.remove(ssid))
+        .map_err(|e| format!("Could not remove the Wi-Fi network: {e}"))
+}
+
+/// Refresh the caller's saved-network list from the store, recording any error
+/// (cleared on success). Never panics. Kept free of `AppState` so the store
+/// module stays decoupled from the UI state type.
+pub fn refresh_into(saved: &mut Vec<SavedWifiMeta>, error: &mut Option<String>) {
+    match load_saved() {
+        Ok(list) => {
+            *saved = list;
+            *error = None;
+        }
+        Err(e) => *error = Some(e),
     }
 }
 

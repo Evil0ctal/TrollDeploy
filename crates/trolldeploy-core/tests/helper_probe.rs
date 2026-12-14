@@ -51,7 +51,21 @@ fn classify_empty_browse_is_ambiguous() {
 
 #[test]
 fn classify_missing_container_as_ambiguous() {
-    assert_eq!(classify(&[], U), ProbeVerdict::Ambiguous);
+    // Populated list, but nothing lives in the queried container.
+    let other = "22222222-2222-2222-2222-222222222222";
+    let apps = vec![mk(other, "Tips", "com.apple.tips")];
+    assert_eq!(classify(&apps, U), ProbeVerdict::Ambiguous);
+}
+
+#[test]
+fn classify_nonstock_in_wrong_container_is_not_installed() {
+    // A non-stock id in a different container must not leak a false positive.
+    let other = "22222222-2222-2222-2222-222222222222";
+    let apps = vec![
+        mk(other, "Pages", "com.example.helper"),
+        mk(U, "Tips", "com.apple.tips"),
+    ];
+    assert_eq!(classify(&apps, U), ProbeVerdict::NotInstalled);
 }
 
 #[test]

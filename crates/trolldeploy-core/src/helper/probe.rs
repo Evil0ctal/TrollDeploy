@@ -61,6 +61,9 @@ pub fn classify(apps: &[SystemApp], container_uuid: &str) -> ProbeVerdict {
         return ProbeVerdict::Ambiguous;
     };
     let name = normalize(&app.bundle_name);
+    // A slot name with no entry in APPLE_FALLBACK_BUNDLE_IDS (e.g. an explicit
+    // `--app` outside the fallback table) is Ambiguous -> false by design: a
+    // helper installed over such an app is intentionally not auto-detected.
     let Some((_, stock_id)) = APPLE_FALLBACK_BUNDLE_IDS
         .iter()
         .find(|(n, _)| normalize(n) == name)

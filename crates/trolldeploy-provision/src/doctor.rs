@@ -42,21 +42,38 @@ fn fail(name: &str, hint: String) -> CheckRecord {
 
 /// Setup-Buddy gate: only a fresh (or provably resumable) device may be supervised.
 pub async fn check_setup_buddy_gate(session: &mut DeviceSession<'_>) -> CheckRecord {
+    gate_with_raw(session).await.0
+}
+
+/// The gate record plus, on failure, the raw `ActivationState` (or "unknown") for the typed error.
+async fn gate_with_raw(session: &mut DeviceSession<'_>) -> (CheckRecord, Option<String>) {
     const NAME: &str = "setup-buddy gate";
     match read_setup_gate(session).await {
-        Ok(SetupGate::FreshUnactivated) => pass(NAME, Some("fresh, unactivated device".into())),
-        Ok(SetupGate::Resumable(s)) => pass(
-            NAME,
-            Some(format!("unsupervised and still in Setup Assistant (state: {s}); resuming")),
-        ),
-        Ok(SetupGate::AlreadyActivated(s)) => {
-            fail(NAME, ProvisionError::NotAtSetupBuddy(s).to_string())
+        Ok(SetupGate::FreshUnactivated) => {
+            (pass(NAME, Some("fresh, unactivated device".into())), None)
         }
-        Ok(SetupGate::Unknown) => fail(
-            NAME,
-            "could not read ActivationState; refusing to proceed (fail closed)".into(),
+        Ok(SetupGate::Resumable(s)) => (
+            pass(
+                NAME,
+                Some(format!("unsupervised and still in Setup Assistant (state: {s}); resuming")),
+            ),
+            None,
         ),
-        Err(e) => fail(NAME, format!("could not read device state: {e}")),
+        Ok(SetupGate::AlreadyActivated(s)) => (
+            fail(NAME, ProvisionError::NotAtSetupBuddy(s.clone()).to_string()),
+            Some(s),
+        ),
+        Ok(SetupGate::Unknown) => (
+            fail(
+                NAME,
+                "could not read ActivationState; refusing to proceed (fail closed)".into(),
+            ),
+            Some("unknown".into()),
+        ),
+        Err(e) => (
+            fail(NAME, format!("could not read device state: {e}")),
+            Some("unknown".into()),
+        ),
     }
 }
 
@@ -75,23 +92,34 @@ fn is_mdm_identifier(id: &str) -> bool {
 /// Skips (does not fail) when MCInstall cannot be opened yet: the device simply has not been
 /// opened for supervision, which says nothing about MDM enrollment.
 pub async fn check_no_existing_mdm_profile(mc: &mut dyn McInstallLike) -> CheckRecord {
+    mdm_with_raw(mc).await.0
+}
+
+/// The MDM record plus, on a blocking failure, the offending raw profile identifier.
+async fn mdm_with_raw(mc: &mut dyn McInstallLike) -> (CheckRecord, Option<String>) {
     const NAME: &str = "no existing MDM enrollment";
     if wire::open(mc).await.is_err() {
-        return rec(
-            NAME,
-            CheckStatus::Skip,
-            Some("MDM check deferred until the supervise session is open".into()),
+        return (
+            rec(
+                NAME,
+                CheckStatus::Skip,
+                Some("MDM check deferred until the supervise session is open".into()),
+            ),
+            None,
         );
     }
     match wire::list_profiles(mc).await {
         Ok(profiles) => match profiles.iter().find(|p| is_mdm_identifier(&p.identifier)) {
-            Some(p) => fail(
-                NAME,
-                ProvisionError::ExistingMDMEnrollment(p.identifier.clone()).to_string(),
+            Some(p) => (
+                fail(
+                    NAME,
+                    ProvisionError::ExistingMDMEnrollment(p.identifier.clone()).to_string(),
+                ),
+                Some(p.identifier.clone()),
             ),
-            None => pass(NAME, None),
+            None => (pass(NAME, None), None),
         },
-        Err(e) => fail(NAME, format!("could not list profiles: {e}")),
+        Err(e) => (fail(NAME, format!("could not list profiles: {e}")), Some("unknown".into())),
     }
 }
 
@@ -185,14 +213,21 @@ fn step(r: CheckRecord, err: impl FnOnce(&CheckRecord) -> ProvisionError) -> Ste
     (r, e)
 }
 
-async fn ios_step(session: &mut DeviceSession<'_>) -> Step {
+/// Also reports whether the lockdown read succeeded (proof the device answers a paired session).
+async fn ios_step(session: &mut DeviceSession<'_>) -> (Step, bool) {
     match read_device_values(session).await {
-        Ok(v) => step(check_ios_version(&v), |_| {
-            ProvisionError::UnsupportedIOSVersion(v.product_version.clone())
-        }),
-        Err(e) => step(
-            fail("iOS version window", format!("could not read iOS version: {e}")),
-            |_| ProvisionError::UnsupportedIOSVersion("unknown".into()),
+        Ok(v) => (
+            step(check_ios_version(&v), |_| {
+                ProvisionError::UnsupportedIOSVersion(v.product_version.clone())
+            }),
+            !v.product_version.is_empty(),
+        ),
+        Err(e) => (
+            step(
+                fail("iOS version window", format!("could not read iOS version: {e}")),
+                |_| ProvisionError::UnsupportedIOSVersion("unknown".into()),
+            ),
+            false,
         ),
     }
 }
@@ -212,21 +247,31 @@ pub async fn preflight(
     let udid = session.udid.to_owned();
     let mut steps: Vec<Step> = Vec::with_capacity(7);
 
-    steps.push(ios_step(session).await);
-    steps.push(step(check_setup_buddy_gate(session).await, |r| {
-        ProvisionError::NotAtSetupBuddy(r.hint.clone().unwrap_or_default())
+    let (ios, session_ok) = ios_step(session).await;
+    steps.push(ios);
+    let (gate, raw_state) = gate_with_raw(session).await;
+    steps.push(step(gate, |_| {
+        ProvisionError::NotAtSetupBuddy(raw_state.clone().unwrap_or_default())
     }));
-    steps.push(step(check_pair_record_present(&udid, pair_dir), |_| {
-        ProvisionError::MissingPairRecord(udid.clone())
-    }));
+    let mut pair = check_pair_record_present(&udid, pair_dir);
+    if pair.status == CheckStatus::Fail && session_ok {
+        // The device answered a paired lockdown read, so pairing demonstrably works.
+        pair = rec(
+            &pair.name,
+            CheckStatus::Skip,
+            Some("pair record not found at the default path, but the device responded to a paired session".into()),
+        );
+    }
+    steps.push(step(pair, |_| ProvisionError::MissingPairRecord(udid.clone())));
     steps.push(step(check_internet_reachable(internet_url).await, |r| {
         ProvisionError::AlbertUnreachable(r.hint.clone().unwrap_or_default())
     }));
     steps.push(step(check_albert_reachability(albert).await, |r| {
         ProvisionError::AlbertUnreachable(r.hint.clone().unwrap_or_default())
     }));
-    steps.push(step(check_no_existing_mdm_profile(&mut *session.mcinstall).await, |r| {
-        ProvisionError::ExistingMDMEnrollment(r.hint.clone().unwrap_or_default())
+    let (mdm, mdm_id) = mdm_with_raw(&mut *session.mcinstall).await;
+    steps.push(step(mdm, |_| {
+        ProvisionError::ExistingMDMEnrollment(mdm_id.clone().unwrap_or_default())
     }));
     steps.push((supervised_banner_notice(org), None));
 

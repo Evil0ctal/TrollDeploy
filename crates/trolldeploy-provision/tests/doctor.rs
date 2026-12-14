@@ -205,3 +205,58 @@ async fn postflight_fails_when_helper_absent() {
     assert_eq!(by("helper installed"), CheckStatus::Fail);
     assert!(!recs.iter().any(|r| r.name.contains("lock")));
 }
+
+// ---- first_blocking payloads ----
+async fn run_preflight(b: &MockBackend, with_pair: bool) -> d::PreflightReport {
+    let srv = live_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    if with_pair {
+        std::fs::write(dir.path().join("U.plist"), b"x").unwrap();
+    }
+    let (mut l, mut a, mut m) = (b.lockdown(), b.activation(), b.mcinstall());
+    let mut sess = MockBackend::session("U", &mut l, &mut a, &mut m);
+    d::preflight(&mut sess, &albert_at(&srv.uri()), dir.path(), &srv.uri(), "Acme").await
+}
+
+#[tokio::test]
+async fn first_blocking_gate_carries_raw_state_not_doubled() {
+    let b = MockBackend::new();
+    fresh(&b, "15.3.1", "19D52");
+    b.set_value(None, "ActivationState", s("Activated"));
+    b.state().supervised = true;
+    let rep = run_preflight(&b, true).await;
+    let e = rep.first_blocking.expect("blocking");
+    assert!(matches!(&e, ProvisionError::NotAtSetupBuddy(st) if st == "Activated"), "{e:?}");
+    assert_eq!(e.to_string().matches("not a fresh device at Setup Buddy").count(), 1);
+}
+
+#[tokio::test]
+async fn first_blocking_mdm_carries_bare_identifier() {
+    let b = MockBackend::new();
+    fresh(&b, "15.3.1", "19D52");
+    b.state().profiles = vec![prof("com.apple.mdm.acme")];
+    let rep = run_preflight(&b, true).await;
+    let e = rep.first_blocking.expect("blocking");
+    assert!(matches!(&e, ProvisionError::ExistingMDMEnrollment(id) if id == "com.apple.mdm.acme"), "{e:?}");
+    assert_eq!(e.to_string().matches("already enrolled in MDM").count(), 1);
+}
+
+// ---- pair record vs working session ----
+#[tokio::test]
+async fn preflight_pair_skips_when_session_proves_pairing() {
+    let b = MockBackend::new();
+    fresh(&b, "15.3.1", "19D52");
+    let rep = run_preflight(&b, false).await;
+    let pair = rep.records.iter().find(|r| r.name == "pair record").unwrap();
+    assert_eq!(pair.status, CheckStatus::Skip);
+    assert!(rep.first_blocking.is_none(), "{:?}", rep.first_blocking);
+}
+
+#[tokio::test]
+async fn preflight_pair_fails_without_session_evidence() {
+    let b = MockBackend::new(); // no ProductVersion readable
+    b.set_value(None, "ActivationState", s("Unactivated"));
+    let rep = run_preflight(&b, false).await;
+    let pair = rep.records.iter().find(|r| r.name == "pair record").unwrap();
+    assert_eq!(pair.status, CheckStatus::Fail);
+}

@@ -309,16 +309,7 @@ async fn probe_helper(udid: &str, app: AppSource) -> ProbeStatus {
 
 async fn probe_helper_inner(udid: &str, app: AppSource) -> Result<bool, Error> {
     let h = usbmux::connect(udid).await?;
-    // Short-circuit on sentinel: cheaper and avoids resolve failures when
-    // the chosen vector has already been overwritten by the helper itself.
     let apps = installation_proxy::list_system_apps(&h).await?;
-    if apps.iter().any(|a| {
-        a.bundle_identifier
-            .as_deref()
-            .is_some_and(|id| HELPER_SENTINEL_BUNDLE_IDS.contains(&id))
-    }) {
-        return Ok(true);
-    }
     let target = installation_proxy::resolve_target(&apps, app)?;
     probe::probe_installed(&h, target).await
 }

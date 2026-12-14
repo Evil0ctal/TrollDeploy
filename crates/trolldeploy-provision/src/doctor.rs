@@ -307,27 +307,32 @@ pub async fn preflight(
 }
 
 async fn helper_installed(udid: &str) -> CheckRecord {
-    use trolldeploy_core::helper::probe::HELPER_SENTINEL_BUNDLE_IDS;
-    use trolldeploy_core::transport::{installation_proxy::list_system_apps, usbmux};
+    use trolldeploy_core::helper::probe::{classify, ProbeVerdict};
+    use trolldeploy_core::transport::installation_proxy::{
+        list_system_apps, resolve_target, AppSource,
+    };
+    use trolldeploy_core::transport::usbmux;
     const NAME: &str = "helper installed";
     let handle = match usbmux::connect(udid).await {
         Ok(h) => h,
         Err(e) => return fail(NAME, format!("cannot reach device to verify: {e}")),
     };
-    match list_system_apps(&handle).await {
-        Ok(apps) => {
-            let found = apps.iter().any(|a| {
-                a.bundle_identifier
-                    .as_deref()
-                    .is_some_and(|id| HELPER_SENTINEL_BUNDLE_IDS.contains(&id))
-            });
-            if found {
-                pass(NAME, None)
-            } else {
-                fail(NAME, "TrollStore helper not found on the device".into())
-            }
-        }
-        Err(e) => fail(NAME, format!("cannot list apps: {e}")),
+    let apps = match list_system_apps(&handle).await {
+        Ok(apps) => apps,
+        Err(e) => return fail(NAME, format!("cannot list apps: {e}")),
+    };
+    // Container-scoped: the stale orphan sibling bundle is not evidence.
+    let target = match resolve_target(&apps, AppSource::DefaultWithFallback) {
+        Ok(t) => t,
+        Err(e) => return fail(NAME, format!("cannot resolve the install target: {e}")),
+    };
+    match classify(&apps, &target.container_uuid) {
+        ProbeVerdict::AlreadyInstalled => pass(NAME, None),
+        ProbeVerdict::NotInstalled => fail(
+            NAME,
+            "helper not found: the target app is still the stock app".into(),
+        ),
+        ProbeVerdict::Ambiguous => fail(NAME, "cannot tell whether the helper is installed".into()),
     }
 }
 

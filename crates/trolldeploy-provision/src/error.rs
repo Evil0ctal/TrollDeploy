@@ -26,6 +26,10 @@ pub enum ProvisionError {
     SupervisionIdentity(String),
     #[error("signed Escalate was requested but the signed-escalate feature is not compiled in")]
     SignedEscalateUnavailable,
+    #[error("--resume needs a device that Stage A already supervised, but this device reports IsSupervised = false. Run `trolldeploy provision` (without --resume) first, then re-run with --resume.")]
+    ResumeNotSupervised,
+    #[error("the device is not at the Home screen yet ({0}). Tap Next/Continue at the Wi-Fi screen on the device to finish Setup Assistant, then re-run `trolldeploy provision --resume`.")]
+    DeviceNotAtHome(String),
     #[error("could not CMS-sign the Escalate challenge: {0}")]
     CmsSign(String),
     #[error("MCInstall failed: {0}")]

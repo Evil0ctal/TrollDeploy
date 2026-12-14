@@ -12,7 +12,8 @@ use trolldeploy_core::transport::usbmux;
 use trolldeploy_provision::albert::AlbertEndpoints;
 use trolldeploy_provision::backend::{RealBackend, UsbmuxdAddr};
 use trolldeploy_provision::supervise::{
-    provision, ProvisionConfig, ProvisionReport, ProvisionStage,
+    provision_stage_a, provision_stage_b, ProvisionConfig, ProvisionEnv, ProvisionReport,
+    ProvisionStage,
 };
 use trolldeploy_provision::supervision::SigAlg;
 use trolldeploy_provision::types::{
@@ -78,6 +79,12 @@ pub struct ProvisionArgs {
     #[arg(long)]
     pub i_understand_supervise_banner: bool,
 
+    /// Resume at Stage B: install the helper on a device Stage A already supervised and that
+    /// has since reached the Home screen (one Next tap at the Wi-Fi pane). Skips the banner
+    /// consent prompt (supervision already happened) and requires IsSupervised = true.
+    #[arg(long)]
+    pub resume: bool,
+
     /// Organization name shown in the supervision banner.
     #[arg(long, value_name = "NAME", default_value = "TrollDeploy")]
     pub organization: String,
@@ -134,6 +141,7 @@ fn stage_label(s: ProvisionStage) -> &'static str {
         ProvisionStage::Activating => "Activating",
         ProvisionStage::Supervising => "Supervising",
         ProvisionStage::PushingProfiles => "Pushing profiles",
+        ProvisionStage::Rebooting => "Rebooting",
         ProvisionStage::InstallingHelper => "Installing helper",
         ProvisionStage::Postflight => "Postflight checks",
         ProvisionStage::Done => "Done",
@@ -235,8 +243,31 @@ async fn resolve_udid(arg: Option<&str>) -> Result<String, String> {
     }
 }
 
-/// Run the pipeline against the real device; returns the report.
-async fn run_device(
+/// The spinner progress callback shared by both stages.
+fn make_progress() -> impl FnMut(ProvisionStage) + Send {
+    let multi = MultiProgress::new();
+    let style = ProgressStyle::with_template("{spinner} {msg}")
+        .unwrap_or_else(|_| ProgressStyle::default_spinner());
+    let mut current: Option<ProgressBar> = None;
+    move |stage: ProvisionStage| {
+        if let Some(prev) = current.take() {
+            prev.finish_with_message(format!("done: {}", prev.message()));
+        }
+        if stage == ProvisionStage::Done {
+            return;
+        }
+        let bar = multi.add(ProgressBar::new_spinner());
+        bar.set_style(style.clone());
+        bar.set_message(stage_label(stage));
+        bar.enable_steady_tick(std::time::Duration::from_millis(120));
+        current = Some(bar);
+    }
+}
+
+/// Stage A against the real device: supervise, push profiles, reboot. Returns a
+/// partial report (`helper_installed = false`). The provider is built inline so
+/// the session can borrow it (the backend holds the provider for its lifetime).
+async fn run_stage_a(
     udid: &str,
     config: ProvisionConfig,
     org: &str,
@@ -255,36 +286,57 @@ async fn run_device(
     let provider = dev.to_provider(addr, "trolldeploy-provision");
     let mut backend = RealBackend::new(&provider);
     let mut session = backend.session(udid);
+    provision_stage_a(
+        &mut session,
+        &identity,
+        config,
+        ProvisionEnv::production(),
+        make_progress(),
+    )
+    .await
+}
 
-    let multi = MultiProgress::new();
-    let style = ProgressStyle::with_template("{spinner} {msg}")
-        .unwrap_or_else(|_| ProgressStyle::default_spinner());
-    let mut current: Option<ProgressBar> = None;
-    let progress = move |stage: ProvisionStage| {
-        if let Some(prev) = current.take() {
-            prev.finish_with_message(format!("done: {}", prev.message()));
-        }
-        if stage == ProvisionStage::Done {
-            return;
-        }
-        let bar = multi.add(ProgressBar::new_spinner());
-        bar.set_style(style.clone());
-        bar.set_message(stage_label(stage));
-        bar.enable_steady_tick(std::time::Duration::from_millis(120));
-        current = Some(bar);
-    };
-    provision(&mut session, &identity, config, progress).await
+/// Stage B against the real device (a brand-new session built for this
+/// invocation — the Stage A session died with the reboot): verify supervised,
+/// wait for Home, install the helper, postflight.
+async fn run_stage_b(
+    udid: &str,
+    config: ProvisionConfig,
+) -> Result<ProvisionReport, ProvisionError> {
+    let addr = UsbmuxdAddr::from_env_var()
+        .map_err(|e| ProvisionError::Idevice(format!("invalid USBMUXD_SOCKET_ADDRESS: {e}")))?;
+    let mut conn = addr
+        .connect(0)
+        .await
+        .map_err(|e| ProvisionError::Idevice(format!("cannot reach usbmuxd: {e}")))?;
+    let dev = conn
+        .get_device(udid)
+        .await
+        .map_err(|e| ProvisionError::Idevice(format!("device {udid} not found: {e}")))?;
+    let provider = dev.to_provider(addr, "trolldeploy-provision");
+    let mut backend = RealBackend::new(&provider);
+    let mut session = backend.session(udid);
+    provision_stage_b(&mut session, config, ProvisionEnv::production(), make_progress()).await
 }
 
 /// Run `trolldeploy provision`; returns the process exit code.
+///
+/// Without `--resume` this runs Stage A (supervise + reboot); with `--resume`,
+/// Stage B (helper install), which skips the banner consent prompt because
+/// supervision — and its permanent banner — already happened in Stage A.
 pub async fn run(args: &ProvisionArgs) -> i32 {
-    if !args.i_understand_supervise_banner {
-        eprintln!("error: {}", banner_disclosure(&args.organization));
-        return EXIT_CONSENT;
-    }
-    if std::io::stdin().is_terminal() && !confirm_on_tty(&args.organization) {
-        eprintln!("aborted: consent not given");
-        return EXIT_CONSENT;
+    // Stage A supervises and leaves a permanent banner, so it is consent-gated.
+    // Stage B (--resume) only installs the helper onto an already-supervised
+    // device, so re-prompting would be redundant.
+    if !args.resume {
+        if !args.i_understand_supervise_banner {
+            eprintln!("error: {}", banner_disclosure(&args.organization));
+            return EXIT_CONSENT;
+        }
+        if std::io::stdin().is_terminal() && !confirm_on_tty(&args.organization) {
+            eprintln!("aborted: consent not given");
+            return EXIT_CONSENT;
+        }
     }
     // Pre-device guards (Wi-Fi password, albert URL validation) run before any device I/O.
     let udid = match resolve_udid(args.udid.as_deref()).await {
@@ -306,7 +358,12 @@ pub async fn run(args: &ProvisionArgs) -> i32 {
             return code;
         }
     };
-    match run_device(&udid, config, &args.organization).await {
+    let result = if args.resume {
+        run_stage_b(&udid, config).await
+    } else {
+        run_stage_a(&udid, config, &args.organization).await
+    };
+    match result {
         Ok(mut report) => {
             report.tap_count_observed = args.observed_taps.or(report.tap_count_observed);
             if let Some(path) = &args.spike_report {
@@ -315,10 +372,21 @@ pub async fn run(args: &ProvisionArgs) -> i32 {
                     return EXIT_OTHER;
                 }
             }
-            println!(
-                "provisioned {udid}: activated={} supervised={} helper_installed={}",
-                report.activated, report.supervised, report.helper_installed
-            );
+            if args.resume {
+                println!(
+                    "provisioned {udid}: activated={} supervised={} helper_installed={}",
+                    report.activated, report.supervised, report.helper_installed
+                );
+            } else {
+                println!(
+                    "stage A done for {udid}: supervised={} wifi={} deferral={}; the device is rebooting.",
+                    report.supervised, report.wifi_installed, report.deferral_installed
+                );
+                println!(
+                    "next: when the device shows the Wi-Fi screen, tap Next/Continue once to reach \
+Home, then run `trolldeploy provision --resume {udid}` to install the helper."
+                );
+            }
             0
         }
         Err(e) => {

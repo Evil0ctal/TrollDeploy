@@ -6,10 +6,12 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use plist::Value;
 use trolldeploy_core::install::pipeline::{InstallEvent, InstallOptions};
+use trolldeploy_core::transport::installation_proxy::AppSource;
 use trolldeploy_provision::albert::AlbertEndpoints;
 use trolldeploy_provision::mock::MockBackend;
 use trolldeploy_provision::supervise::{
-    provision_with_env, HelperInstaller, ProvisionConfig, ProvisionEnv, ProvisionStage,
+    provision_stage_a, provision_stage_b, DeviceRebooter, HelperInstaller, HomeReadiness,
+    ProvisionConfig, ProvisionEnv, ProvisionReport, ProvisionStage,
 };
 use trolldeploy_provision::supervision::SigAlg;
 use trolldeploy_provision::types::{SavedWifiNetwork, SupervisionIdentity, WifiEncryption};
@@ -37,9 +39,60 @@ impl HelperInstaller for FakeHelper {
     }
 }
 
+/// Counts Stage A reboots (the mock has no reboot model).
+#[derive(Clone, Default)]
+struct FakeReboot(Arc<AtomicUsize>);
+
+#[async_trait]
+impl DeviceRebooter for FakeReboot {
+    async fn reboot(&self, _udid: &str) -> Result<(), ProvisionError> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+/// Stage B readiness wait: records calls and, when `not_at_home`, fails as the
+/// ceiling-exhausted wait would (device still in Setup Assistant).
+#[derive(Clone)]
+struct FakeReadiness {
+    calls: Arc<AtomicUsize>,
+    not_at_home: bool,
+}
+
+impl FakeReadiness {
+    fn ready() -> Self {
+        Self {
+            calls: Arc::new(AtomicUsize::new(0)),
+            not_at_home: false,
+        }
+    }
+    fn not_at_home() -> Self {
+        Self {
+            calls: Arc::new(AtomicUsize::new(0)),
+            not_at_home: true,
+        }
+    }
+}
+
+#[async_trait]
+impl HomeReadiness for FakeReadiness {
+    async fn wait_until_home(&self, _udid: &str, _app: &AppSource) -> Result<(), ProvisionError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if self.not_at_home {
+            Err(ProvisionError::DeviceNotAtHome(
+                "no install vector within the readiness ceiling".into(),
+            ))
+        } else {
+            Ok(())
+        }
+    }
+}
+
 struct Rig {
     mock: MockBackend,
     helper: FakeHelper,
+    reboot: FakeReboot,
+    readiness: FakeReadiness,
     server: MockServer,
 }
 
@@ -62,6 +115,8 @@ impl Rig {
         Self {
             mock,
             helper: FakeHelper::default(),
+            reboot: FakeReboot::default(),
+            readiness: FakeReadiness::ready(),
             server,
         }
     }
@@ -91,17 +146,17 @@ impl Rig {
             pair_dir: PathBuf::from("/nonexistent-pair-dir"),
             internet_url: self.server.uri(),
             helper: Box::new(self.helper.clone()),
+            rebooter: Box::new(self.reboot.clone()),
+            readiness: Box::new(self.readiness.clone()),
         }
     }
 
-    async fn run(
+    /// Drive Stage A against the shared mock session; returns (result, stages).
+    async fn run_a(
         &self,
         identity: &SupervisionIdentity,
         config: ProvisionConfig,
-    ) -> (
-        Result<trolldeploy_provision::supervise::ProvisionReport, ProvisionError>,
-        Vec<ProvisionStage>,
-    ) {
+    ) -> (Result<ProvisionReport, ProvisionError>, Vec<ProvisionStage>) {
         let stages = Arc::new(Mutex::new(Vec::new()));
         let st = stages.clone();
         let (mut l, mut a, mut m) = (
@@ -110,7 +165,28 @@ impl Rig {
             self.mock.mcinstall(),
         );
         let mut sess = MockBackend::session("UDID-1", &mut l, &mut a, &mut m);
-        let r = provision_with_env(&mut sess, identity, config, self.env(), move |p| {
+        let r = provision_stage_a(&mut sess, identity, config, self.env(), move |p| {
+            st.lock().unwrap().push(p)
+        })
+        .await;
+        let v = stages.lock().unwrap().clone();
+        (r, v)
+    }
+
+    /// Drive Stage B against a fresh view of the shared mock session.
+    async fn run_b(
+        &self,
+        config: ProvisionConfig,
+    ) -> (Result<ProvisionReport, ProvisionError>, Vec<ProvisionStage>) {
+        let stages = Arc::new(Mutex::new(Vec::new()));
+        let st = stages.clone();
+        let (mut l, mut a, mut m) = (
+            self.mock.lockdown(),
+            self.mock.activation(),
+            self.mock.mcinstall(),
+        );
+        let mut sess = MockBackend::session("UDID-1", &mut l, &mut a, &mut m);
+        let r = provision_stage_b(&mut sess, config, self.env(), move |p| {
             st.lock().unwrap().push(p)
         })
         .await;
@@ -127,12 +203,14 @@ fn dummy_identity() -> SupervisionIdentity {
     }
 }
 
+// ---- Stage A ----
+
 #[tokio::test]
 async fn provision_refuses_without_consent() {
     let rig = Rig::new().await;
     let mut cfg = rig.config();
     cfg.consent = false;
-    let (r, stages) = rig.run(&dummy_identity(), cfg).await;
+    let (r, stages) = rig.run_a(&dummy_identity(), cfg).await;
     assert!(matches!(r, Err(ProvisionError::ConsentRequired)));
     assert!(stages.is_empty());
     assert!(
@@ -140,6 +218,7 @@ async fn provision_refuses_without_consent() {
         "no device I/O: {:?}",
         rig.mock.calls()
     );
+    assert_eq!(rig.reboot.0.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
@@ -150,12 +229,13 @@ async fn provision_aborts_when_gate_fails() {
         .state()
         .cloud_config
         .insert("IsSupervised".into(), Value::Boolean(true));
-    let (r, _) = rig.run(&dummy_identity(), rig.config()).await;
+    let (r, _) = rig.run_a(&dummy_identity(), rig.config()).await;
     assert!(
         matches!(r, Err(ProvisionError::NotAtSetupBuddy(_))),
         "{r:?}"
     );
     assert_eq!(rig.mock.count_calls("mcinstall.set_cloud_configuration"), 0);
+    assert_eq!(rig.reboot.0.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
@@ -168,7 +248,7 @@ async fn provision_maps_mcinstall_open_failure_to_setup_buddy_error() {
     // Unactivated would call albert POSTs; use SuperviseThenActivate so supervise fails first.
     let mut cfg = rig.config();
     cfg.order = trolldeploy_provision::types::ProvisionOrder::SuperviseThenActivate;
-    let (r, _) = rig.run(&dummy_identity(), cfg).await;
+    let (r, _) = rig.run_a(&dummy_identity(), cfg).await;
     assert!(
         matches!(r, Err(ProvisionError::McInstallUnavailableAtSetupBuddy(_))),
         "{r:?}"
@@ -176,16 +256,20 @@ async fn provision_maps_mcinstall_open_failure_to_setup_buddy_error() {
 }
 
 #[tokio::test]
-async fn provision_baseline_uses_escalate_unsupervised_and_plain_add_profile() {
+async fn stage_a_supervises_pushes_profiles_and_reboots() {
     let rig = Rig::new().await;
-    let (r, _) = rig.run(&dummy_identity(), rig.config()).await;
+    let (r, _) = rig.run_a(&dummy_identity(), rig.config()).await;
     let report = r.unwrap();
     assert_eq!(rig.mock.count_calls("mcinstall.escalate_unsupervised"), 1);
     assert_eq!(rig.mock.count_calls("mcinstall.escalate_with_cert"), 0);
     assert_eq!(rig.mock.count_calls("mcinstall.add_profile"), 2); // wifi + deferral
     assert_eq!(rig.mock.count_calls("mcinstall.add_profile_silent"), 0);
-    assert!(report.wifi_installed && report.deferral_installed && report.helper_installed);
-    assert_eq!(rig.helper.0.load(Ordering::SeqCst), 1);
+    // Partial report: profiles pushed, helper deliberately untouched until Stage B.
+    assert!(report.wifi_installed && report.deferral_installed);
+    assert!(!report.helper_installed);
+    // Stage A reboots; it never installs the helper.
+    assert_eq!(rig.reboot.0.load(Ordering::SeqCst), 1);
+    assert_eq!(rig.helper.0.load(Ordering::SeqCst), 0);
     // Addendum C order: hello_host follows each profile install.
     let calls = rig.mock.calls();
     for (i, c) in calls.iter().enumerate() {
@@ -202,7 +286,7 @@ async fn provision_signed_path_uses_cms_and_install_silent() {
     let id = SupervisionIdentity::generate("cn", "org", SigAlg::Sha256).unwrap();
     let mut cfg = rig.config();
     cfg.signed_escalate = true;
-    let (r, _) = rig.run(&id, cfg).await;
+    let (r, _) = rig.run_a(&id, cfg).await;
     r.unwrap();
     for c in [
         "mcinstall.escalate_with_cert",
@@ -223,7 +307,7 @@ async fn provision_signed_requested_without_feature_errors() {
     let _ = SigAlg::Sha256;
     let mut cfg = rig.config();
     cfg.signed_escalate = true;
-    let (r, _) = rig.run(&dummy_identity(), cfg).await;
+    let (r, _) = rig.run_a(&dummy_identity(), cfg).await;
     assert!(
         matches!(r, Err(ProvisionError::SignedEscalateUnavailable)),
         "{r:?}"
@@ -236,18 +320,20 @@ async fn provision_times_out_on_unconfirmed_install() {
     rig.mock.state().mcinstall_add_profile_hang = true;
     let mut cfg = rig.config();
     cfg.approval_timeout_secs = 0;
-    let (r, _) = rig.run(&dummy_identity(), cfg).await;
+    let (r, _) = rig.run_a(&dummy_identity(), cfg).await;
     assert!(
         matches!(r, Err(ProvisionError::ProfileApprovalTimeout(0))),
         "{r:?}"
     );
+    // A profile timeout aborts Stage A before the reboot and never reaches the helper.
+    assert_eq!(rig.reboot.0.load(Ordering::SeqCst), 0);
     assert_eq!(rig.helper.0.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
-async fn provision_emits_stages_in_order() {
+async fn stage_a_emits_stages_in_order() {
     let rig = Rig::new().await;
-    let (r, stages) = rig.run(&dummy_identity(), rig.config()).await;
+    let (r, stages) = rig.run_a(&dummy_identity(), rig.config()).await;
     r.unwrap();
     assert_eq!(
         stages,
@@ -256,9 +342,7 @@ async fn provision_emits_stages_in_order() {
             ProvisionStage::Activating,
             ProvisionStage::Supervising,
             ProvisionStage::PushingProfiles,
-            ProvisionStage::InstallingHelper,
-            ProvisionStage::Postflight,
-            ProvisionStage::Done,
+            ProvisionStage::Rebooting,
         ]
     );
 }
@@ -266,7 +350,7 @@ async fn provision_emits_stages_in_order() {
 #[tokio::test]
 async fn provision_sets_four_domain_values() {
     let rig = Rig::new().await;
-    let (r, _) = rig.run(&dummy_identity(), rig.config()).await;
+    let (r, _) = rig.run_a(&dummy_identity(), rig.config()).await;
     r.unwrap();
     let sv = rig.mock.state().set_values.clone();
     let get = |dom: &str, key: &str| {
@@ -283,7 +367,7 @@ async fn provision_sets_four_domain_values() {
 #[tokio::test]
 async fn provision_report_autolock_and_taps_are_none_from_code() {
     let rig = Rig::new().await;
-    let (r, _) = rig.run(&dummy_identity(), rig.config()).await;
+    let (r, _) = rig.run_a(&dummy_identity(), rig.config()).await;
     let rep = r.unwrap();
     assert_eq!(rep.autolock_never_honored, None);
     assert_eq!(rep.tap_count_observed, None);
@@ -299,7 +383,7 @@ async fn provision_stalled_device_op_errors_with_step_name() {
     rig.mock.state().mcinstall_hello_host_hang = true;
     let mut cfg = rig.config();
     cfg.op_timeout_secs = 1;
-    let (r, _) = rig.run(&dummy_identity(), cfg).await;
+    let (r, _) = rig.run_a(&dummy_identity(), cfg).await;
     match r {
         Err(ProvisionError::DeviceOpTimeout { step, secs }) => {
             assert_eq!(step, "supervise.hello_host#1");
@@ -308,4 +392,53 @@ async fn provision_stalled_device_op_errors_with_step_name() {
         other => panic!("{other:?}"),
     }
     assert_eq!(rig.mock.count_calls("mcinstall.set_cloud_configuration"), 0);
+}
+
+// ---- Stage B ----
+
+#[tokio::test]
+async fn stage_b_emits_stages_in_order_and_installs_helper() {
+    let rig = Rig::new().await;
+    rig.mock.state().supervised = true;
+    let (r, stages) = rig.run_b(rig.config()).await;
+    r.unwrap();
+    assert_eq!(
+        stages,
+        vec![
+            ProvisionStage::InstallingHelper,
+            ProvisionStage::Postflight,
+            ProvisionStage::Done,
+        ]
+    );
+    // The helper install seam ran exactly once, after the readiness wait.
+    assert_eq!(rig.helper.0.load(Ordering::SeqCst), 1);
+    assert_eq!(rig.readiness.calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn stage_b_fails_fast_when_not_at_home() {
+    let mut rig = Rig::new().await;
+    rig.readiness = FakeReadiness::not_at_home();
+    rig.mock.state().supervised = true;
+    let (r, stages) = rig.run_b(rig.config()).await;
+    assert!(matches!(r, Err(ProvisionError::DeviceNotAtHome(_))), "{r:?}");
+    // Fails before the install; no stage progress and the helper is never touched.
+    assert!(stages.is_empty());
+    assert_eq!(rig.helper.0.load(Ordering::SeqCst), 0);
+    assert_eq!(rig.readiness.calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn resume_requires_supervised() {
+    let rig = Rig::new().await;
+    // Device not supervised (default) -> --resume must refuse before any work.
+    let (r, stages) = rig.run_b(rig.config()).await;
+    assert!(
+        matches!(r, Err(ProvisionError::ResumeNotSupervised)),
+        "{r:?}"
+    );
+    assert!(stages.is_empty());
+    assert_eq!(rig.helper.0.load(Ordering::SeqCst), 0);
+    // The supervised precondition gates before the readiness wait.
+    assert_eq!(rig.readiness.calls.load(Ordering::SeqCst), 0);
 }

@@ -248,7 +248,14 @@ async fn postflight_fails_when_helper_absent() {
     // No device is attached in the test environment, so the helper cannot be found.
     let (mut l, mut a, mut m) = (b.lockdown(), b.activation(), b.mcinstall());
     let mut sess = MockBackend::session("NO-SUCH-UDID", &mut l, &mut a, &mut m);
-    let recs = d::postflight(&mut sess, Some("wifi.id"), Some("defer.id"), "NO-SUCH-UDID").await;
+    let recs = d::postflight(
+        &mut sess,
+        Some("wifi.id"),
+        Some("defer.id"),
+        "NO-SUCH-UDID",
+        trolldeploy_core::transport::installation_proxy::AppSource::DefaultWithFallback,
+    )
+    .await;
     let by = |n: &str| recs.iter().find(|r| r.name == n).unwrap().status;
     assert_eq!(by("activated"), CheckStatus::Pass);
     assert_eq!(by("supervised"), CheckStatus::Pass);

@@ -327,6 +327,32 @@ pub async fn wait_for_candidate(
     app: Option<String>,
     ceiling: u32,
 ) -> Result<SystemApp> {
+    wait_for_candidate_with(|| list_system_apps(h), app, ceiling, WAIT_FOR_CANDIDATE_DELAY).await
+}
+
+/// Poll `fetch` (the app-list source) until it yields a resolvable candidate.
+///
+/// The retry/backoff/classification core of [`wait_for_candidate`], split out
+/// so the `delay` and the list source are injectable: tests drive it with
+/// `Duration::ZERO` and a scripted `fetch` instead of a live device, and Stage
+/// B reuses it through [`wait_for_candidate`]. A transiently empty list
+/// ([`Error::AppListUnavailable`]) or a populated-but-not-yet-matching list
+/// ([`Error::NoSuitableApp`] / [`Error::AppNotFound`]) is retried; any other
+/// error returns immediately.
+///
+/// # Errors
+/// The last retryable error once `ceiling` attempts are exhausted, or any
+/// non-retryable error immediately.
+async fn wait_for_candidate_with<F, Fut>(
+    mut fetch: F,
+    app: Option<String>,
+    ceiling: u32,
+    delay: Duration,
+) -> Result<SystemApp>
+where
+    F: FnMut() -> Fut,
+    Fut: core::future::Future<Output = Result<Vec<SystemApp>>>,
+{
     debug_assert!(ceiling >= 1, "ceiling must be at least 1");
     let source = || match &app {
         Some(name) => AppSource::Explicit(name.clone()),
@@ -334,7 +360,7 @@ pub async fn wait_for_candidate(
     };
     let mut last_err = Error::AppListUnavailable;
     for attempt in 1..=ceiling {
-        match list_system_apps(h).await {
+        match fetch().await {
             Ok(apps) => match resolve_target(&apps, source()) {
                 Ok(found) => return Ok(found.clone()),
                 Err(e @ (Error::NoSuitableApp { .. } | Error::AppNotFound { .. })) => {
@@ -346,7 +372,7 @@ pub async fn wait_for_candidate(
             Err(e) => return Err(e),
         }
         if attempt < ceiling {
-            tokio::time::sleep(WAIT_FOR_CANDIDATE_DELAY).await;
+            tokio::time::sleep(delay).await;
         }
     }
     Err(last_err)
@@ -360,7 +386,79 @@ mod tests {
     use idevice::Idevice;
     use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 
-    use super::{list_system_apps_with, Error};
+    use super::{list_system_apps_with, wait_for_candidate_with, Error, SystemApp};
+
+    /// A resolvable Tips candidate under the removable root.
+    fn tips_app() -> SystemApp {
+        SystemApp {
+            bundle_name: "Tips.app".into(),
+            path: std::path::PathBuf::from(
+                "/private/var/containers/Bundle/Application/00000000-0000-0000-0000-000000000000/Tips.app",
+            ),
+            container_uuid: "00000000-0000-0000-0000-000000000000".into(),
+            bundle_identifier: Some("com.apple.tips".into()),
+        }
+    }
+
+    #[tokio::test]
+    async fn wait_for_candidate_retries_until_candidate_appears() {
+        // First two reads are empty (device still settling), the third resolves.
+        let calls = std::cell::Cell::new(0u32);
+        let found = wait_for_candidate_with(
+            || {
+                let n = calls.get();
+                calls.set(n + 1);
+                async move {
+                    if n < 2 {
+                        Ok(Vec::new())
+                    } else {
+                        Ok(vec![tips_app()])
+                    }
+                }
+            },
+            None,
+            5,
+            Duration::ZERO,
+        )
+        .await
+        .expect("candidate should appear after the empty reads");
+        assert_eq!(found.bundle_name, "Tips.app");
+        assert_eq!(calls.get(), 3);
+    }
+
+    #[tokio::test]
+    async fn wait_for_candidate_ceiling_exhausted_is_err_not_ok() {
+        // A list that never produces a candidate exhausts the ceiling as a
+        // retryable NoSuitableApp (the shape Stage B maps to "not at Home yet").
+        let result = wait_for_candidate_with(|| async { Ok(Vec::new()) }, None, 3, Duration::ZERO)
+            .await;
+        assert!(
+            matches!(result, Err(Error::NoSuitableApp { .. })),
+            "expected Err(NoSuitableApp), got {result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn wait_for_candidate_returns_non_retryable_immediately() {
+        // A blocked explicit app is not a timing problem: surface it at once,
+        // without burning the retry ceiling.
+        let calls = std::cell::Cell::new(0u32);
+        let result = wait_for_candidate_with(
+            || {
+                calls.set(calls.get() + 1);
+                async { Ok(vec![tips_app()]) }
+            },
+            Some("Settings".into()),
+            5,
+            Duration::ZERO,
+        )
+        .await;
+        assert!(
+            matches!(result, Err(Error::BlockedApp { .. })),
+            "expected Err(BlockedApp), got {result:?}"
+        );
+        assert_eq!(calls.get(), 1, "non-retryable error must not retry");
+    }
 
     /// Build a client over an in-memory duplex stream (test seam).
     fn test_client(stream: DuplexStream) -> InstallationProxyClient {

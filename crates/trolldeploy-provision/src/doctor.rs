@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use trolldeploy_core::doctor::{check_ios_version, CheckRecord, CheckStatus};
+use trolldeploy_core::transport::installation_proxy::AppSource;
 use trolldeploy_core::transport::lockdown::DeviceValues;
 
 use crate::activation::read_setup_gate;
@@ -306,11 +307,9 @@ pub async fn preflight(
     }
 }
 
-async fn helper_installed(udid: &str) -> CheckRecord {
+async fn helper_installed(udid: &str, app: AppSource) -> CheckRecord {
     use trolldeploy_core::helper::probe::{classify, ProbeVerdict};
-    use trolldeploy_core::transport::installation_proxy::{
-        list_system_apps, resolve_target, AppSource,
-    };
+    use trolldeploy_core::transport::installation_proxy::{list_system_apps, resolve_target};
     use trolldeploy_core::transport::usbmux;
     const NAME: &str = "helper installed";
     let handle = match usbmux::connect(udid).await {
@@ -321,8 +320,10 @@ async fn helper_installed(udid: &str) -> CheckRecord {
         Ok(apps) => apps,
         Err(e) => return fail(NAME, format!("cannot list apps: {e}")),
     };
-    // Container-scoped: the stale orphan sibling bundle is not evidence.
-    let target = match resolve_target(&apps, AppSource::DefaultWithFallback) {
+    // Container-scoped, and anchored to the SAME slot the install targeted: when
+    // the operator pinned `--app`, verify that pinned slot, not the default
+    // fallback (otherwise a pinned provision would check the wrong container).
+    let target = match resolve_target(&apps, app) {
         Ok(t) => t,
         Err(e) => return fail(NAME, format!("cannot resolve the install target: {e}")),
     };
@@ -337,11 +338,15 @@ async fn helper_installed(udid: &str) -> CheckRecord {
 }
 
 /// Post-flight verification. No auto-lock check: that setting is not readable.
+///
+/// `app` selects the install-vector slot the helper check resolves, so a
+/// pinned-`--app` provision verifies the slot it actually targeted.
 pub async fn postflight(
     session: &mut DeviceSession<'_>,
     wifi_id: Option<&str>,
     deferral_id: Option<&str>,
     udid: &str,
+    app: AppSource,
 ) -> Vec<CheckRecord> {
     let mut out = Vec::new();
 
@@ -377,7 +382,7 @@ pub async fn postflight(
         });
     }
 
-    out.push(helper_installed(udid).await);
+    out.push(helper_installed(udid, app).await);
     out
 }
 

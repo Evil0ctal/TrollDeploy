@@ -54,7 +54,7 @@ pub struct SavedWifiNetwork {
     pub password: Option<String>,
 }
 
-/// Supervision identity (placeholder; behavior is added with the supervise task).
+/// Self-signed supervision identity (generation/storage live in `supervision.rs`).
 #[derive(Clone, PartialEq, Eq)]
 pub struct SupervisionIdentity {
     pub cert_der: Vec<u8>,

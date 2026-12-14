@@ -40,6 +40,8 @@ pub struct MockState {
     /// When set, `add_profile` / `add_profile_silent` never resolve (an unconfirmed on-device
     /// install), so callers' timeouts can be exercised.
     pub mcinstall_add_profile_hang: bool,
+    /// When set, `mcinstall.hello_host` never resolves (stalled device op).
+    pub mcinstall_hello_host_hang: bool,
 }
 
 #[derive(Clone, Default)]
@@ -215,7 +217,13 @@ impl McInstallLike for MockMcInstall {
         Ok(())
     }
     async fn hello_host(&mut self) -> Result<(), ProvisionError> {
-        let _g = st!(self, "mcinstall.hello_host");
+        let hang = {
+            let g = st!(self, "mcinstall.hello_host");
+            g.mcinstall_hello_host_hang
+        };
+        if hang {
+            std::future::pending::<()>().await;
+        }
         Ok(())
     }
     async fn get_cloud_configuration(&mut self) -> Result<plist::Dictionary, ProvisionError> {

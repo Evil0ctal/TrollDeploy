@@ -292,3 +292,20 @@ async fn provision_report_autolock_and_taps_are_none_from_code() {
     let json = serde_json::to_value(&rep).unwrap();
     assert!(json["records"][0]["status"].is_string());
 }
+
+#[tokio::test]
+async fn provision_stalled_device_op_errors_with_step_name() {
+    let rig = Rig::new().await;
+    rig.mock.state().mcinstall_hello_host_hang = true;
+    let mut cfg = rig.config();
+    cfg.op_timeout_secs = 1;
+    let (r, _) = rig.run(&dummy_identity(), cfg).await;
+    match r {
+        Err(ProvisionError::DeviceOpTimeout { step, secs }) => {
+            assert_eq!(step, "supervise.hello_host#1");
+            assert_eq!(secs, 1);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(rig.mock.count_calls("mcinstall.set_cloud_configuration"), 0);
+}

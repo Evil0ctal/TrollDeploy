@@ -29,8 +29,15 @@ fn error_exit_code(e: &Error) -> i32 {
 async fn main() {
     let cli = Cli::parse();
 
+    // `provision` is long-running and hands-off, so it logs step progress at info by default
+    // (RUST_LOG still overrides; --quiet still wins).
+    let verbose = if matches!(cli.command, Command::Provision(_)) {
+        cli.verbose.max(1)
+    } else {
+        cli.verbose
+    };
     if let Err(e) =
-        trolldeploy_core::telemetry::init(cli.json, cli.verbose, cli.quiet, cli.log_file.clone())
+        trolldeploy_core::telemetry::init(cli.json, verbose, cli.quiet, cli.log_file.clone())
     {
         eprintln!("warning: failed to initialize logging: {e}");
     }

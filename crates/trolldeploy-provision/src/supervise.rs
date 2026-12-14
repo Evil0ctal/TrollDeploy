@@ -18,6 +18,7 @@ use crate::doctor::{default_pair_dir, postflight, preflight, DEFAULT_INTERNET_UR
 use crate::error::ProvisionError;
 use crate::mcinstall_wire as wire;
 use crate::mobileconfig::Profile;
+use crate::oplog::{run_op, secs, ACTIVATION_INFO_TIMEOUT_SECS, DEFAULT_OP_TIMEOUT_SECS};
 use crate::restrictions::build_update_deferral_profile;
 use crate::skipkeys::SKIP_SETUP_IOS15_17;
 use crate::types::{ProvisionOrder, SavedWifiNetwork, SupervisionIdentity};
@@ -40,6 +41,8 @@ pub struct ProvisionConfig {
     pub albert: AlbertEndpoints,
     pub consent: bool,
     pub approval_timeout_secs: u64,
+    /// Ceiling for each individual device/orchestration step (a stall errors instead of hanging).
+    pub op_timeout_secs: u64,
     pub install_options: InstallOptions,
 }
 
@@ -56,6 +59,7 @@ impl Default for ProvisionConfig {
             albert: AlbertEndpoints::defaults(),
             consent: false,
             approval_timeout_secs: 120,
+            op_timeout_secs: DEFAULT_OP_TIMEOUT_SECS,
             install_options: InstallOptions {
                 app: AppSource::DefaultWithFallback,
                 reboot: true,
@@ -191,14 +195,17 @@ pub async fn provision_with_env<F: FnMut(ProvisionStage) + Send>(
 
     let albert = AlbertClient::with_endpoints(config.albert.clone());
     progress(ProvisionStage::Preflight);
-    let pre = preflight(
-        session,
-        &albert,
-        &env.pair_dir,
-        &env.internet_url,
-        &config.organization,
-    )
-    .await;
+    let pre = run_op("provision.preflight", secs(config.op_timeout_secs.max(60)), async {
+        Ok(preflight(
+            session,
+            &albert,
+            &env.pair_dir,
+            &env.internet_url,
+            &config.organization,
+        )
+        .await)
+    })
+    .await?;
     if let Some(e) = pre.first_blocking {
         return Err(e);
     }
@@ -207,7 +214,12 @@ pub async fn provision_with_env<F: FnMut(ProvisionStage) + Send>(
     match config.order {
         ProvisionOrder::ActivateThenSupervise => {
             progress(ProvisionStage::Activating);
-            activate(session, &albert).await?;
+            run_op(
+                "provision.activate",
+                secs(config.op_timeout_secs.max(ACTIVATION_INFO_TIMEOUT_SECS + 60)),
+                activate(session, &albert),
+            )
+            .await?;
             progress(ProvisionStage::Supervising);
             supervise_block(session, identity, &config).await?;
         }
@@ -215,41 +227,54 @@ pub async fn provision_with_env<F: FnMut(ProvisionStage) + Send>(
             progress(ProvisionStage::Supervising);
             supervise_block(session, identity, &config).await?;
             progress(ProvisionStage::Activating);
-            activate(session, &albert).await?;
+            run_op(
+                "provision.activate",
+                secs(config.op_timeout_secs.max(ACTIVATION_INFO_TIMEOUT_SECS + 60)),
+                activate(session, &albert),
+            )
+            .await?;
         }
     }
 
     // 3. Escalate.
     escalate(session, identity, &config).await?;
+    tracing::info!("provision: escalate done");
 
     // 4. Profiles.
     progress(ProvisionStage::PushingProfiles);
     let pushed = push_profiles(session, &config).await?;
 
     // 5. Language / time.
-    set_lang_time(session).await?;
+    set_lang_time(session, config.op_timeout_secs).await?;
 
     // 6. AFC SkipSetup marker: skipped. AFC is optional (research 2.5.7) and the device seam
     //    has no AFC method; the SkipSetup keys in CloudConfiguration already cover it.
-    tracing::debug!("AFC SkipSetup marker skipped (optional; no AFC seam)");
+    tracing::info!("provision.afc_skipsetup: skipped (optional; no AFC seam)");
 
     // 7. Helper install (own usbmux connection; the session is deliberately not threaded in).
     progress(ProvisionStage::InstallingHelper);
-    env.helper
-        .install(&config.udid, &config.install_options, &|ev| {
-            tracing::debug!(?ev, "helper install event");
-        })
-        .await?;
+    // The helper install runs a restore + reboot, so it keeps its own (long) pacing, only logged.
+    run_op("provision.install_helper", None, async {
+        env.helper
+            .install(&config.udid, &config.install_options, &|ev| {
+                tracing::info!(?ev, "helper install event");
+            })
+            .await
+    })
+    .await?;
 
     // 8. Postflight: disagreement is reported, never fatal.
     progress(ProvisionStage::Postflight);
-    let post = postflight(
-        session,
-        pushed.wifi_id.as_deref(),
-        pushed.deferral_id.as_deref(),
-        &config.udid,
-    )
-    .await;
+    let post = run_op("provision.postflight", secs(config.op_timeout_secs.max(60)), async {
+        Ok(postflight(
+            session,
+            pushed.wifi_id.as_deref(),
+            pushed.deferral_id.as_deref(),
+            &config.udid,
+        )
+        .await)
+    })
+    .await?;
     let passed = |name: &str| {
         post.iter()
             .find(|r| r.name == name)
@@ -281,19 +306,20 @@ async fn supervise_block(
     config: &ProvisionConfig,
 ) -> Result<(), ProvisionError> {
     let mc = &mut *session.mcinstall;
-    wire::open(mc).await?;
-    wire::flush(mc).await?;
-    wire::get_cloud_configuration(mc).await?;
-    wire::hello_host(mc).await?;
+    let t = secs(config.op_timeout_secs);
+    run_op("supervise.open", t, wire::open(mc)).await?;
+    run_op("supervise.flush", t, wire::flush(mc)).await?;
+    run_op("supervise.get_cloud_configuration#1", t, wire::get_cloud_configuration(mc)).await?;
+    run_op("supervise.hello_host#1", t, wire::hello_host(mc)).await?;
     let cfg = build_cloud_configuration(
         SKIP_SETUP_IOS15_17,
         Some(identity.cert_for_cloud_config()),
         &config.organization,
     );
-    wire::set_cloud_configuration(mc, cfg).await?;
-    wire::hello_host(mc).await?;
-    wire::get_cloud_configuration(mc).await?;
-    wire::hello_host(mc).await
+    run_op("supervise.set_cloud_configuration", t, wire::set_cloud_configuration(mc, cfg)).await?;
+    run_op("supervise.hello_host#2", t, wire::hello_host(mc)).await?;
+    run_op("supervise.get_cloud_configuration#2", t, wire::get_cloud_configuration(mc)).await?;
+    run_op("supervise.hello_host#3", t, wire::hello_host(mc)).await
 }
 
 async fn escalate(
@@ -302,17 +328,26 @@ async fn escalate(
     config: &ProvisionConfig,
 ) -> Result<(), ProvisionError> {
     let mc = &mut *session.mcinstall;
+    let t = secs(config.op_timeout_secs);
     if config.signed_escalate {
         #[cfg(feature = "signed-escalate")]
         {
-            let challenge = mc.escalate_with_cert(&identity.cert_der).await?;
+            let challenge =
+                run_op("escalate.escalate_with_cert", t, mc.escalate_with_cert(&identity.cert_der))
+                    .await?;
             let signed = crate::cms_escalate::sign_challenge(
                 &challenge,
                 &identity.cert_der,
                 &identity.key_pkcs8_der,
             )?;
-            mc.escalate_response(&signed).await?;
-            return mc.proceed_with_keybag_migration().await;
+            tracing::info!("escalate: challenge signed");
+            run_op("escalate.escalate_response", t, mc.escalate_response(&signed)).await?;
+            return run_op(
+                "escalate.proceed_with_keybag_migration",
+                t,
+                mc.proceed_with_keybag_migration(),
+            )
+            .await;
         }
         #[cfg(not(feature = "signed-escalate"))]
         {
@@ -320,8 +355,8 @@ async fn escalate(
             return Err(ProvisionError::SignedEscalateUnavailable);
         }
     }
-    wire::escalate_unsupervised(mc).await?;
-    wire::hello_host(mc).await
+    run_op("escalate.escalate_unsupervised", t, wire::escalate_unsupervised(mc)).await?;
+    run_op("escalate.hello_host", t, wire::hello_host(mc)).await
 }
 
 struct Pushed {
@@ -340,19 +375,19 @@ async fn push_profiles(
 
     let mut wifi_id = None;
     if let Some(net) = &config.wifi {
-        wifi_id = Some(push_one(mc, &build_wifi_profile(net, org), silent, secs).await?);
+        wifi_id = Some(push_one(mc, &build_wifi_profile(net, org), silent, secs, config.op_timeout_secs).await?);
     }
     let mut deferral_id = None;
     if let Some(days) = config.defer_updates_days {
         deferral_id =
-            Some(push_one(mc, &build_update_deferral_profile(days, org), silent, secs).await?);
+            Some(push_one(mc, &build_update_deferral_profile(days, org), silent, secs, config.op_timeout_secs).await?);
     }
     // go-ios's `usbrestrictedmode` initialProfile is intentionally not pushed (N4).
     if config.try_autolock_never {
         #[cfg(feature = "experimental-autolock")]
         {
             let p = crate::restrictions::build_passcode_autolock_profile(15, org);
-            push_one(mc, &p, silent, secs).await?;
+            push_one(mc, &p, silent, secs, config.op_timeout_secs).await?;
         }
         #[cfg(not(feature = "experimental-autolock"))]
         tracing::debug!("try_autolock_never ignored: experimental-autolock feature is off");
@@ -369,8 +404,10 @@ async fn push_one(
     profile: &Profile,
     silent: bool,
     timeout_secs: u64,
+    op_timeout_secs: u64,
 ) -> Result<String, ProvisionError> {
     let bytes = profile.to_plist_bytes()?;
+    let step = format!("profiles.add_profile({})", profile.identifier());
     let install = async {
         #[cfg(feature = "signed-escalate")]
         if silent {
@@ -379,14 +416,23 @@ async fn push_one(
         let _ = silent;
         wire::install_profile(&mut *mc, &bytes).await
     };
+    tracing::info!(step = %step, "enter (awaiting on-device approval, up to {timeout_secs}s)");
     tokio::time::timeout(Duration::from_secs(timeout_secs), install)
         .await
-        .map_err(|_| ProvisionError::ProfileApprovalTimeout(timeout_secs))??;
-    wire::hello_host(mc).await?;
+        .map_err(|_| {
+            tracing::error!(step = %step, "TIMED OUT awaiting approval");
+            ProvisionError::ProfileApprovalTimeout(timeout_secs)
+        })??;
+    tracing::info!(step = %step, "exit ok");
+    run_op("profiles.hello_host", secs(op_timeout_secs), wire::hello_host(mc)).await?;
     Ok(profile.identifier().to_owned())
 }
 
-async fn set_lang_time(session: &mut DeviceSession<'_>) -> Result<(), ProvisionError> {
+async fn set_lang_time(
+    session: &mut DeviceSession<'_>,
+    op_timeout_secs: u64,
+) -> Result<(), ProvisionError> {
+    let t = secs(op_timeout_secs);
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0.0, |d| d.as_secs_f64());

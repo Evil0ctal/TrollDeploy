@@ -32,6 +32,8 @@ pub enum ProvisionError {
     McInstallFailed(String),
     #[error("profile install was not confirmed after {0} seconds")]
     ProfileApprovalTimeout(u64),
+    #[error("device operation \"{step}\" did not complete within {secs} seconds")]
+    DeviceOpTimeout { step: String, secs: u64 },
     #[error("iOS {0} is not supported; the helper is not supported on iOS 18 or later")]
     UnsupportedIOSVersion(String),
     #[error("device is already activated")]

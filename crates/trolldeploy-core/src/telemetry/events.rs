@@ -219,7 +219,8 @@ pub fn classify_error(e: &Error) -> &'static str {
         Error::AppNotFound { .. }
         | Error::BlockedApp { .. }
         | Error::NoSuitableApp { .. }
-        | Error::AppNotRemovable { .. } => "app",
+        | Error::AppNotRemovable { .. }
+        | Error::AppListUnavailable => "app",
         Error::HelperMismatch { .. } => "helper",
         Error::Io(_) => "io",
         Error::Http(_) => "http",

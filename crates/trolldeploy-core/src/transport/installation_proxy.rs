@@ -2,12 +2,19 @@
 //! removable one by name.
 
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
 use idevice::services::installation_proxy::InstallationProxyClient;
 use idevice::{IdeviceError, IdeviceService};
 
 use crate::error::{Error, Result};
 use crate::transport::usbmux::DeviceHandle;
+
+/// How many times `browse` is retried while the candidate set is empty.
+const DEFAULT_BROWSE_ATTEMPTS: u32 = 5;
+
+/// Backoff between browse retries in production.
+const DEFAULT_BROWSE_DELAY: Duration = Duration::from_millis(500);
 
 /// Directory under which removable system apps live.
 const REMOVABLE_ROOT: &str = "/private/var/containers/Bundle/Application";
@@ -97,18 +104,11 @@ fn app_from_entry(entry: &plist::Dictionary) -> Option<SystemApp> {
     })
 }
 
-/// Enumerate apps of type `System`.
+/// Run one `Browse` call for system apps and parse the response.
 ///
-/// Uses `Browse` with `ApplicationType = System` and
-/// `ReturnAttributes = [CFBundleIdentifier, Path]`; entries without a `Path`
-/// string are skipped.
-///
-/// # Errors
-/// [`Error::Lockdown`] if the service cannot be reached or the browse fails.
-pub async fn list_system_apps(h: &DeviceHandle) -> Result<Vec<SystemApp>> {
-    let mut client = InstallationProxyClient::connect(h.provider())
-        .await
-        .map_err(|e| proxy_err("connect", &e))?;
+/// A browse that is mid-flight at read time can legitimately report zero
+/// entries (see [`list_system_apps_with`]); this function does not retry.
+async fn browse_system_apps_once(client: &mut InstallationProxyClient) -> Result<Vec<SystemApp>> {
     let mut options = plist::Dictionary::new();
     options.insert("ApplicationType".into(), "System".into());
     options.insert(
@@ -123,6 +123,55 @@ pub async fn list_system_apps(h: &DeviceHandle) -> Result<Vec<SystemApp>> {
         .iter()
         .filter_map(|v| app_from_entry(v.as_dictionary()?))
         .collect())
+}
+
+/// Retry `browse` over an already-connected client while it reports an empty
+/// candidate set, up to `attempts` tries with `delay` between them.
+///
+/// A transient empty browse (the device mid-boot, or a response read before
+/// `installd` has populated its list) is not authoritative: unlike
+/// [`list_system_apps`], this never returns `Ok(vec![])`. Exhausting the
+/// retry ceiling without a single non-empty read is
+/// [`Error::AppListUnavailable`].
+///
+/// # Errors
+/// [`Error::Lockdown`] if a browse call itself fails;
+/// [`Error::AppListUnavailable`] if every attempt reports an empty list.
+async fn list_system_apps_with(
+    client: &mut InstallationProxyClient,
+    attempts: u32,
+    delay: Duration,
+) -> Result<Vec<SystemApp>> {
+    debug_assert!(attempts >= 1, "attempts must be at least 1");
+    for attempt in 1..=attempts {
+        let apps = browse_system_apps_once(client).await?;
+        if !apps.is_empty() {
+            return Ok(apps);
+        }
+        if attempt < attempts {
+            tokio::time::sleep(delay).await;
+        }
+    }
+    Err(Error::AppListUnavailable)
+}
+
+/// Enumerate apps of type `System`.
+///
+/// Uses `Browse` with `ApplicationType = System` and
+/// `ReturnAttributes = [CFBundleIdentifier, Path]`; entries without a `Path`
+/// string are skipped. A transient empty browse is retried with short
+/// backoff (see [`list_system_apps_with`]) rather than treated as
+/// authoritative, since apps under `/private/var/containers/Bundle/Application`
+/// legitimately don't exist yet while the device is still in Setup Assistant.
+///
+/// # Errors
+/// [`Error::Lockdown`] if the service cannot be reached or a browse call
+/// fails; [`Error::AppListUnavailable`] if every retry reports an empty list.
+pub async fn list_system_apps(h: &DeviceHandle) -> Result<Vec<SystemApp>> {
+    let mut client = InstallationProxyClient::connect(h.provider())
+        .await
+        .map_err(|e| proxy_err("connect", &e))?;
+    list_system_apps_with(&mut client, DEFAULT_BROWSE_ATTEMPTS, DEFAULT_BROWSE_DELAY).await
 }
 
 fn normalize(name: &str) -> String {
@@ -251,5 +300,156 @@ pub fn resolve_target(apps: &[SystemApp], source: AppSource) -> Result<&SystemAp
                 }),
             }
         }
+    }
+}
+
+/// Backoff between [`wait_for_candidate`] polls.
+const WAIT_FOR_CANDIDATE_DELAY: Duration = Duration::from_secs(1);
+
+/// Poll until a resolvable install-vector app exists on the device.
+///
+/// Combines [`list_system_apps`] and [`resolve_target`], retrying up to
+/// `ceiling` times with a short backoff when the list is transiently
+/// unavailable ([`Error::AppListUnavailable`]) or populated but has no
+/// matching candidate yet ([`Error::NoSuitableApp`] /
+/// [`Error::AppNotFound`]) — the shape seen while a device is still settling
+/// into Home after Setup Assistant. Any other error (e.g. a blocked or
+/// non-removable explicit app) returns immediately.
+///
+/// Intended for reuse by Stage B's readiness wait and by callers that must
+/// not act on a system-app list that may still be forming.
+///
+/// # Errors
+/// The last retryable error once `ceiling` attempts are exhausted, or any
+/// non-retryable error immediately.
+pub async fn wait_for_candidate(
+    h: &DeviceHandle,
+    app: Option<String>,
+    ceiling: u32,
+) -> Result<SystemApp> {
+    debug_assert!(ceiling >= 1, "ceiling must be at least 1");
+    let source = || match &app {
+        Some(name) => AppSource::Explicit(name.clone()),
+        None => AppSource::DefaultWithFallback,
+    };
+    let mut last_err = Error::AppListUnavailable;
+    for attempt in 1..=ceiling {
+        match list_system_apps(h).await {
+            Ok(apps) => match resolve_target(&apps, source()) {
+                Ok(found) => return Ok(found.clone()),
+                Err(e @ (Error::NoSuitableApp { .. } | Error::AppNotFound { .. })) => {
+                    last_err = e;
+                }
+                Err(e) => return Err(e),
+            },
+            Err(e @ Error::AppListUnavailable) => last_err = e,
+            Err(e) => return Err(e),
+        }
+        if attempt < ceiling {
+            tokio::time::sleep(WAIT_FOR_CANDIDATE_DELAY).await;
+        }
+    }
+    Err(last_err)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use idevice::services::installation_proxy::InstallationProxyClient;
+    use idevice::Idevice;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
+
+    use super::{list_system_apps_with, Error};
+
+    /// Build a client over an in-memory duplex stream (test seam).
+    fn test_client(stream: DuplexStream) -> InstallationProxyClient {
+        InstallationProxyClient::new(Idevice::new(Box::new(stream), "installation-proxy-test"))
+    }
+
+    /// One `installd` Browse reply: a `CurrentList` array plus `Status`.
+    fn browse_reply(entries: Vec<plist::Value>) -> plist::Value {
+        let mut dict = plist::Dictionary::new();
+        dict.insert("CurrentList".into(), plist::Value::Array(entries));
+        dict.insert("Status".into(), "Complete".into());
+        plist::Value::Dictionary(dict)
+    }
+
+    fn system_app_entry(bundle_id: &str, path: &str) -> plist::Value {
+        let mut dict = plist::Dictionary::new();
+        dict.insert("CFBundleIdentifier".into(), bundle_id.into());
+        dict.insert("Path".into(), path.into());
+        plist::Value::Dictionary(dict)
+    }
+
+    /// Read one framed Browse request off the server end (ignores its body).
+    async fn read_browse_request(server: &mut DuplexStream) {
+        let mut len = [0u8; 4];
+        server.read_exact(&mut len).await.unwrap();
+        let n = u32::from_be_bytes(len);
+        let mut body = vec![0u8; n as usize];
+        server.read_exact(&mut body).await.unwrap();
+    }
+
+    /// Write one framed plist reply on the server end.
+    async fn write_reply(server: &mut DuplexStream, reply: &plist::Value) {
+        let mut buf = Vec::new();
+        reply.to_writer_xml(&mut buf).unwrap();
+        server
+            .write_all(&u32::try_from(buf.len()).unwrap().to_be_bytes())
+            .await
+            .unwrap();
+        server.write_all(&buf).await.unwrap();
+        server.flush().await.unwrap();
+    }
+
+    /// Serve `replies` in order, one per Browse request received.
+    async fn serve_replies(mut server: DuplexStream, replies: Vec<plist::Value>) {
+        for reply in replies {
+            read_browse_request(&mut server).await;
+            write_reply(&mut server, &reply).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn empty_then_populated_browse_returns_populated_set() {
+        let (client_end, server) = tokio::io::duplex(64 * 1024);
+        tokio::spawn(serve_replies(
+            server,
+            vec![
+                browse_reply(vec![]),
+                browse_reply(vec![system_app_entry(
+                    "com.apple.tips",
+                    "/private/var/containers/Bundle/Application/00000000-0000-0000-0000-000000000000/Tips.app",
+                )]),
+            ],
+        ));
+        let mut client = test_client(client_end);
+
+        let apps = list_system_apps_with(&mut client, 5, Duration::ZERO)
+            .await
+            .expect("retry should surface the populated browse");
+
+        assert_eq!(apps.len(), 1);
+        assert_eq!(apps[0].bundle_name, "Tips.app");
+        assert_eq!(apps[0].bundle_identifier.as_deref(), Some("com.apple.tips"));
+    }
+
+    #[tokio::test]
+    async fn ceiling_exhausted_on_persistent_empty_browse_is_err_not_ok_empty() {
+        let (client_end, server) = tokio::io::duplex(64 * 1024);
+        let attempts = 3;
+        tokio::spawn(serve_replies(
+            server,
+            (0..attempts).map(|_| browse_reply(vec![])).collect(),
+        ));
+        let mut client = test_client(client_end);
+
+        let result = list_system_apps_with(&mut client, attempts, Duration::ZERO).await;
+
+        assert!(
+            matches!(result, Err(Error::AppListUnavailable)),
+            "expected Err(AppListUnavailable), got {result:?}"
+        );
     }
 }

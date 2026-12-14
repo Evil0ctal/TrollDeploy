@@ -40,6 +40,8 @@ pub enum Error {
     WatchCancelled,
     #[error("app is not removable: {name}")]
     AppNotRemovable { name: String },
+    #[error("system app list not available yet — the device may still be in Setup Assistant")]
+    AppListUnavailable,
     #[error("Find My must be disabled before restore")]
     FindMyEnabled,
     #[error("helper SHA-256 mismatch: expected {expected_sha256}, got {got_sha256}")]
@@ -77,6 +79,9 @@ impl Error {
             ),
             Error::AppNotRemovable { .. } => Some(
                 "Only apps under /private/var/containers/Bundle/Application can be used as install vectors.",
+            ),
+            Error::AppListUnavailable => Some(
+                "The device hasn't reported any apps yet. If it's still in Setup Assistant, finish setup (or reach the Home screen) and retry.",
             ),
             Error::BlockedApp { .. } => Some(
                 "This app is reserved and cannot be used as an install vector. Pick a non-system app like Tips or GarageBand.",

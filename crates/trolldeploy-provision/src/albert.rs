@@ -105,7 +105,12 @@ fn resolve_override(
             "host {host} is not under apple.com (set allow_custom_host = true to permit)"
         )));
     }
-    tracing::warn!(endpoint = name, url = %v, "albert endpoint override replaces the compiled default");
+    tracing::warn!(
+        endpoint = name,
+        host = url.host_str().unwrap_or("?"),
+        path = url.path(),
+        "albert endpoint override replaces the compiled default"
+    );
     Ok(v)
 }
 

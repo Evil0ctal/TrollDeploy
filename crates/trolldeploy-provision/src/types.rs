@@ -48,11 +48,24 @@ impl WifiEncryption {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SavedWifiNetwork {
     pub ssid: String,
     pub encryption: WifiEncryption,
     pub password: Option<String>,
+}
+
+impl std::fmt::Debug for SavedWifiNetwork {
+    /// Redacts the Wi-Fi password: prints only whether one is set, never the
+    /// cleartext, so a stray `{:?}` (here or via a struct that holds this one,
+    /// e.g. `ProvisionConfig`) cannot leak it to logs or events.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SavedWifiNetwork")
+            .field("ssid", &self.ssid)
+            .field("encryption", &self.encryption)
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
 }
 
 /// Self-signed supervision identity (generation/storage live in `supervision.rs`).
@@ -158,5 +171,43 @@ impl SecretStore for MemoryStore {
     fn delete(&self, account: &str) -> Result<(), ProvisionError> {
         self.map.lock().unwrap().remove(account);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::supervise::ProvisionConfig;
+
+    const SAMPLE_PASSWORD: &str = "hunter2-secret";
+
+    fn net_with_password() -> SavedWifiNetwork {
+        SavedWifiNetwork {
+            ssid: "HomeNet".into(),
+            encryption: WifiEncryption::Wpa2,
+            password: Some(SAMPLE_PASSWORD.into()),
+        }
+    }
+
+    #[test]
+    fn saved_wifi_debug_redacts_password() {
+        let dbg = format!("{:?}", net_with_password());
+        assert!(!dbg.contains(SAMPLE_PASSWORD), "password leaked in Debug: {dbg}");
+        assert!(dbg.contains("<redacted>"), "no redaction marker: {dbg}");
+        // Non-secret fields still render for diagnostics.
+        assert!(dbg.contains("HomeNet"), "ssid missing from Debug: {dbg}");
+    }
+
+    #[test]
+    fn provision_config_debug_redacts_wifi_password() {
+        let cfg = ProvisionConfig {
+            wifi: Some(net_with_password()),
+            ..ProvisionConfig::default()
+        };
+        let dbg = format!("{cfg:?}");
+        assert!(
+            !dbg.contains(SAMPLE_PASSWORD),
+            "password leaked via ProvisionConfig Debug: {dbg}"
+        );
     }
 }

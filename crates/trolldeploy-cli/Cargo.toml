@@ -18,6 +18,7 @@ path = "src/main.rs"
 
 [dependencies]
 trolldeploy-core.workspace = true
+trolldeploy-provision.workspace = true
 clap = { version = "4", features = ["derive"] }
 clap_complete = "4"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "time"] }

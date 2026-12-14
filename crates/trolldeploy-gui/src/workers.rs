@@ -476,9 +476,34 @@ async fn run_batch_uninstall_one(notifier: &Notifier, udid: String) {
 pub fn spawn_doctor(handle: &tokio::runtime::Handle, notifier: Notifier) -> JoinHandle<()> {
     notifier.emit(UiEvent::DoctorStarted);
     handle.spawn(async move {
-        let records = doctor::run_checks().await;
+        let mut records = doctor::run_checks().await;
+        records.extend(supervise_records().await);
         notifier.emit(UiEvent::DoctorResults(records));
     })
+}
+
+/// Phase 5 supervise preflight for each attached device (advisory rows).
+async fn supervise_records() -> Vec<doctor::CheckRecord> {
+    use trolldeploy_core::transport::usbmux;
+    let Ok(devices) = usbmux::list().await else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for d in devices {
+        let tag: String = d.udid.chars().take(8).collect();
+        match trolldeploy_provision::doctor::live_preflight(&d.udid, "your organization").await {
+            Ok(report) => out.extend(report.records.into_iter().map(|mut r| {
+                r.name = format!("supervise [{tag}] {}", r.name);
+                r
+            })),
+            Err(e) => out.push(doctor::CheckRecord {
+                name: format!("supervise [{tag}] preflight"),
+                status: doctor::CheckStatus::Skip,
+                hint: Some(e.to_string()),
+            }),
+        }
+    }
+    out
 }
 
 #[derive(Debug, Clone, Copy)]

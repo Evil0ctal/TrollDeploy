@@ -15,6 +15,7 @@ use crate::error::ProvisionError;
 
 /// `ActivationState` value reported by lockdown on a device that has not been activated.
 pub const ACTIVATION_STATE_UNACTIVATED: &str = "Unactivated";
+pub const ACTIVATION_STATE_ACTIVATED: &str = "Activated";
 /// Keychain service name for all TrollDeploy provisioning secrets.
 pub const KEYCHAIN_SERVICE: &str = "TrollDeploy";
 /// Keychain account holding the supervision identity.

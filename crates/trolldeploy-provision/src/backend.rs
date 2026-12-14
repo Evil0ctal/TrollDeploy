@@ -111,7 +111,9 @@ impl<'p> RealBackend<'p> {
 
 pub struct RealLockdown<'p> {
     provider: &'p dyn IdeviceProvider,
+    /// One persistent lockdown connection for the wrapper's lifetime (the session lives on it).
     client: Option<LockdownClient>,
+    session_started: bool,
 }
 
 impl<'p> RealLockdown<'p> {
@@ -119,7 +121,24 @@ impl<'p> RealLockdown<'p> {
         Self {
             provider,
             client: None,
+            session_started: false,
         }
+    }
+
+    /// Starts the lockdown session once, on the persistent client. Protected keys
+    /// (e.g. `ActivationState`) are refused ("prohibited") without a session.
+    async fn ensure_session(&mut self) -> Result<(), ProvisionError> {
+        if self.session_started {
+            return Ok(());
+        }
+        let pairing = self.provider.get_pairing_file().await.map_err(dev)?;
+        self.client()
+            .await?
+            .start_session(&pairing)
+            .await
+            .map_err(dev)?;
+        self.session_started = true;
+        Ok(())
     }
 
     /// Lazily connects (no session) so pre-pairing reads still work.
@@ -138,6 +157,7 @@ impl LockdownLike for RealLockdown<'_> {
         domain: Option<&str>,
         key: &str,
     ) -> Result<Option<plist::Value>, ProvisionError> {
+        self.ensure_session().await?;
         match self.client().await?.get_value(Some(key), domain).await {
             Ok(v) => Ok(Some(v)),
             // lockdown answers an absent key with no `Value` entry.
@@ -147,6 +167,7 @@ impl LockdownLike for RealLockdown<'_> {
     }
 
     async fn set_value(&mut self, key: &str, value: plist::Value) -> Result<(), ProvisionError> {
+        self.ensure_session().await?;
         self.client()
             .await?
             .set_value(key, value, None)
@@ -160,6 +181,7 @@ impl LockdownLike for RealLockdown<'_> {
         domain: &str,
         value: plist::Value,
     ) -> Result<(), ProvisionError> {
+        self.ensure_session().await?;
         self.client()
             .await?
             .set_value(key, value, Some(domain))
@@ -168,13 +190,7 @@ impl LockdownLike for RealLockdown<'_> {
     }
 
     async fn start_session(&mut self) -> Result<(), ProvisionError> {
-        let pairing = self.provider.get_pairing_file().await.map_err(dev)?;
-        self.client()
-            .await?
-            .start_session(&pairing)
-            .await
-            .map(|_| ())
-            .map_err(dev)
+        self.ensure_session().await
     }
 }
 

@@ -7,6 +7,7 @@ pub mod cloudconfig;
 #[cfg(feature = "signed-escalate")]
 pub mod cms_escalate;
 pub mod error;
+pub mod mcinstall_wire;
 pub mod mobileconfig;
 #[cfg(feature = "test-support")]
 pub mod mock;

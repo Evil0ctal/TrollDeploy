@@ -33,6 +33,8 @@ pub struct MockState {
     pub profiles: Vec<InstalledProfile>,
     /// When set, `mcinstall.open` fails with this message.
     pub mcinstall_open_error: Option<String>,
+    /// When set, `mcinstall.add_profile` / `add_profile_silent` fail with `McInstallFailed(msg)`.
+    pub mcinstall_add_profile_error: Option<String>,
 }
 
 #[derive(Clone, Default)]
@@ -220,12 +222,18 @@ impl McInstallLike for MockMcInstall {
         Ok(())
     }
     async fn add_profile(&mut self, _bytes: &[u8]) -> Result<(), ProvisionError> {
-        let _g = st!(self, "mcinstall.add_profile");
-        Ok(())
+        let g = st!(self, "mcinstall.add_profile");
+        match g.mcinstall_add_profile_error.clone() {
+            Some(e) => Err(ProvisionError::McInstallFailed(e)),
+            None => Ok(()),
+        }
     }
     async fn add_profile_silent(&mut self, _bytes: &[u8]) -> Result<(), ProvisionError> {
-        let _g = st!(self, "mcinstall.add_profile_silent");
-        Ok(())
+        let g = st!(self, "mcinstall.add_profile_silent");
+        match g.mcinstall_add_profile_error.clone() {
+            Some(e) => Err(ProvisionError::McInstallFailed(e)),
+            None => Ok(()),
+        }
     }
     async fn get_profile_list(&mut self) -> Result<Vec<InstalledProfile>, ProvisionError> {
         let g = st!(self, "mcinstall.get_profile_list");

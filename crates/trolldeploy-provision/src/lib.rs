@@ -14,6 +14,7 @@ pub mod mobileconfig;
 pub mod mock;
 pub mod restrictions;
 pub mod skipkeys;
+pub mod supervise;
 pub mod supervision;
 pub mod types;
 pub mod wifi;

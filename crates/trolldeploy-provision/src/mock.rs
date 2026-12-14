@@ -35,6 +35,9 @@ pub struct MockState {
     pub mcinstall_open_error: Option<String>,
     /// When set, `mcinstall.add_profile` / `add_profile_silent` fail with `McInstallFailed(msg)`.
     pub mcinstall_add_profile_error: Option<String>,
+    /// When set, `add_profile` / `add_profile_silent` never resolve (an unconfirmed on-device
+    /// install), so callers' timeouts can be exercised.
+    pub mcinstall_add_profile_hang: bool,
 }
 
 #[derive(Clone, Default)]
@@ -175,6 +178,24 @@ impl ActivationLike for MockActivation {
     }
 }
 
+impl MockMcInstall {
+    /// A successfully added profile shows up in `get_profile_list` (best-effort parse).
+    fn record_profile(&self, bytes: &[u8]) {
+        let Ok(plist::Value::Dictionary(d)) = plist::Value::from_reader(std::io::Cursor::new(bytes))
+        else {
+            return;
+        };
+        let text = |k: &str| d.get(k).and_then(|v| v.as_string()).map(str::to_owned);
+        if let Some(identifier) = text("PayloadIdentifier") {
+            self.0.lock().unwrap().profiles.push(InstalledProfile {
+                identifier,
+                uuid: text("PayloadUUID"),
+                payload_type: None,
+            });
+        }
+    }
+}
+
 #[async_trait]
 impl McInstallLike for MockMcInstall {
     async fn open(&mut self) -> Result<(), ProvisionError> {
@@ -221,18 +242,36 @@ impl McInstallLike for MockMcInstall {
         let _g = st!(self, "mcinstall.proceed_with_keybag_migration");
         Ok(())
     }
-    async fn add_profile(&mut self, _bytes: &[u8]) -> Result<(), ProvisionError> {
-        let g = st!(self, "mcinstall.add_profile");
-        match g.mcinstall_add_profile_error.clone() {
+    async fn add_profile(&mut self, bytes: &[u8]) -> Result<(), ProvisionError> {
+        let (hang, err) = {
+            let g = st!(self, "mcinstall.add_profile");
+            (g.mcinstall_add_profile_hang, g.mcinstall_add_profile_error.clone())
+        };
+        if hang {
+            std::future::pending::<()>().await;
+        }
+        match err {
             Some(e) => Err(ProvisionError::McInstallFailed(e)),
-            None => Ok(()),
+            None => {
+                self.record_profile(bytes);
+                Ok(())
+            }
         }
     }
-    async fn add_profile_silent(&mut self, _bytes: &[u8]) -> Result<(), ProvisionError> {
-        let g = st!(self, "mcinstall.add_profile_silent");
-        match g.mcinstall_add_profile_error.clone() {
+    async fn add_profile_silent(&mut self, bytes: &[u8]) -> Result<(), ProvisionError> {
+        let (hang, err) = {
+            let g = st!(self, "mcinstall.add_profile_silent");
+            (g.mcinstall_add_profile_hang, g.mcinstall_add_profile_error.clone())
+        };
+        if hang {
+            std::future::pending::<()>().await;
+        }
+        match err {
             Some(e) => Err(ProvisionError::McInstallFailed(e)),
-            None => Ok(()),
+            None => {
+                self.record_profile(bytes);
+                Ok(())
+            }
         }
     }
     async fn get_profile_list(&mut self) -> Result<Vec<InstalledProfile>, ProvisionError> {

@@ -26,6 +26,8 @@ pub enum ProvisionError {
     SupervisionIdentity(String),
     #[error("signed Escalate was requested but the signed-escalate feature is not compiled in")]
     SignedEscalateUnavailable,
+    #[error("could not CMS-sign the Escalate challenge: {0}")]
+    CmsSign(String),
     #[error("MCInstall failed: {0}")]
     McInstallFailed(String),
     #[error("profile install was not confirmed after {0} seconds")]

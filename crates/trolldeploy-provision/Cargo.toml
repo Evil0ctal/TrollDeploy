@@ -12,8 +12,7 @@ keywords.workspace = true
 
 [features]
 default = ["signed-escalate"]
-# Wired to the CMS/X.509 crypto crates in a later task; intentionally empty for now.
-signed-escalate = []
+signed-escalate = ["dep:cms", "dep:x509-cert", "dep:der", "dep:spki", "dep:const-oid"]
 experimental-autolock = []
 test-support = []
 
@@ -41,6 +40,11 @@ p12-keystore = "0.4"
 time = "0.3"
 rand = "0.8"
 rustls-pki-types = "1"
+cms = { version = "=0.2.3", features = ["builder"], optional = true }
+x509-cert = { version = "=0.2", optional = true }
+der = { version = "=0.7", optional = true }
+spki = { version = "=0.7", optional = true }
+const-oid = { version = "=0.9", optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "multipart"] }
 
 [dev-dependencies]

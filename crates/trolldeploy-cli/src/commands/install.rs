@@ -635,6 +635,11 @@ impl InstallSink<'_> {
 
     fn handle(&self, ev: InstallEvent) {
         let em = self.ctx.emitter.as_ref();
+        // Single source of truth for the probe-phase log line: the match arms
+        // below never log it themselves.
+        if let Some(line) = probe_phase_log_line(&ev) {
+            log_plain(self.ctx, self.batch_mode, self.udid, line);
+        }
         match ev {
             InstallEvent::PairCheck { paired } => {
                 self.stage("checking pairing");
@@ -660,13 +665,8 @@ impl InstallSink<'_> {
                 em.emit(self.udid, Event::ProbeResult { already_installed });
             }
             InstallEvent::ReinstallProceeding => {
+                // Log line comes from `probe_phase_log_line` above.
                 self.stage("reinstalling helper");
-                log_plain(
-                    self.ctx,
-                    self.batch_mode,
-                    self.udid,
-                    REINSTALL_PROCEEDING_MSG,
-                );
             }
             InstallEvent::ProbeFailed { message } => {
                 // Fail-open per Design §7.2a.
@@ -747,7 +747,8 @@ impl InstallSink<'_> {
 /// [`InstallEvent::ReinstallProceeding`], never from a probe result.
 const REINSTALL_PROCEEDING_MSG: &str = "proceeding under --reinstall (probe bypassed)";
 
-/// Plain-log line a probe-phase event produces, if any.
+/// Plain-log line a probe-phase event produces, if any. Called by
+/// [`InstallSink::handle`] for every event, so this is the real dispatch path.
 fn probe_phase_log_line(ev: &InstallEvent) -> Option<&'static str> {
     match ev {
         InstallEvent::ReinstallProceeding => Some(REINSTALL_PROCEEDING_MSG),

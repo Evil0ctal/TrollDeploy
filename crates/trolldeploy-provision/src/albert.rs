@@ -2,7 +2,7 @@
 //!
 //! TLS verification is always on (rustls); it must never be disabled.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use plist::Dictionary;
@@ -17,8 +17,6 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const PING_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_DRM_HANDSHAKE: &str = "https://albert.apple.com/deviceservices/drmHandshake";
 const DEFAULT_DEVICE_ACTIVATION: &str = "https://albert.apple.com/deviceservices/deviceActivation";
-/// Env var naming an alternative albert config file.
-pub const CONFIG_ENV: &str = "TROLLDEPLOY_ALBERT_CONFIG";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AlbertEndpoints {
@@ -35,6 +33,8 @@ struct ConfigFile {
 struct AlbertSection {
     drm_handshake: Option<String>,
     device_activation: Option<String>,
+    /// Load-only: permit overridden endpoints outside apple.com.
+    allow_custom_host: Option<bool>,
 }
 
 impl AlbertEndpoints {
@@ -55,23 +55,58 @@ impl AlbertEndpoints {
         let section = toml::from_str::<ConfigFile>(&text)?
             .albert
             .unwrap_or_default();
+        let allow_custom = section.allow_custom_host.unwrap_or(false);
         let d = Self::defaults();
         Ok(Self {
-            drm_handshake: section.drm_handshake.unwrap_or(d.drm_handshake),
-            device_activation: section.device_activation.unwrap_or(d.device_activation),
+            drm_handshake: resolve_override(
+                "drm_handshake",
+                section.drm_handshake,
+                d.drm_handshake,
+                allow_custom,
+            )?,
+            device_activation: resolve_override(
+                "device_activation",
+                section.device_activation,
+                d.device_activation,
+                allow_custom,
+            )?,
         })
     }
 
-    /// Config path from `TROLLDEPLOY_ALBERT_CONFIG`, else `<config_dir>/trolldeploy/albert.toml`.
+    /// Reads the `[albert]` table of `<config_dir>/config.toml` (see [`crate::types::config_dir`]).
     pub fn from_env_and_config() -> Result<Self, ProvisionError> {
-        let path = std::env::var_os(CONFIG_ENV)
-            .map(PathBuf::from)
-            .or_else(|| dirs::config_dir().map(|d| d.join("trolldeploy").join("albert.toml")));
-        match path {
-            Some(p) => Self::from_config_file(&p),
+        match crate::types::config_dir() {
+            Some(d) => Self::from_config_file(&d.join("config.toml")),
             None => Ok(Self::defaults()),
         }
     }
+}
+
+/// Validate an overridden endpoint: https only, and apple.com host unless allowed.
+fn resolve_override(
+    name: &str,
+    value: Option<String>,
+    default: String,
+    allow_custom_host: bool,
+) -> Result<String, ProvisionError> {
+    let Some(v) = value else { return Ok(default) };
+    let reject = |why: String| ProvisionError::InvalidAlbertEndpoint(format!("{name}: {why}"));
+    let url = reqwest::Url::parse(&v).map_err(|e| reject(format!("invalid URL ({e})")))?;
+    if url.scheme() != "https" {
+        return Err(reject(format!(
+            "scheme must be https, got {}",
+            url.scheme()
+        )));
+    }
+    let host = url.host_str().unwrap_or("").to_ascii_lowercase();
+    let apple = host == "apple.com" || host.ends_with(".apple.com");
+    if !apple && !allow_custom_host {
+        return Err(reject(format!(
+            "host {host} is not under apple.com (set allow_custom_host = true to permit)"
+        )));
+    }
+    tracing::warn!(endpoint = name, url = %v, "albert endpoint override replaces the compiled default");
+    Ok(v)
 }
 
 #[derive(Debug, Clone)]
@@ -95,6 +130,7 @@ impl AlbertClient {
     pub fn with_endpoints(endpoints: AlbertEndpoints) -> Self {
         let http = reqwest::Client::builder()
             .user_agent(USER_AGENT)
+            .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(CONNECT_TIMEOUT)
             .timeout(REQUEST_TIMEOUT)
             .build()
@@ -189,8 +225,14 @@ fn map_send_err(e: reqwest::Error) -> ProvisionError {
 fn flatten_headers(headers: &reqwest::header::HeaderMap) -> Dictionary {
     let mut dict = Dictionary::new();
     for (name, value) in headers {
-        if let Ok(v) = value.to_str() {
-            dict.insert(name.as_str().to_owned(), plist::Value::String(v.to_owned()));
+        match value.to_str() {
+            Ok(v) => {
+                dict.insert(name.as_str().to_owned(), plist::Value::String(v.to_owned()));
+            }
+            Err(_) => tracing::debug!(
+                header = name.as_str(),
+                "dropping non-UTF-8 response header value"
+            ),
         }
     }
     dict

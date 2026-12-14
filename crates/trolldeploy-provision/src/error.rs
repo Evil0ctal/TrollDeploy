@@ -18,6 +18,8 @@ pub enum ProvisionError {
     AlbertUnexpectedContentType(String),
     #[error("albert endpoint unreachable: {0}")]
     AlbertUnreachable(String),
+    #[error("albert endpoint override rejected: {0}")]
+    InvalidAlbertEndpoint(String),
     #[error("albert request failed: {0}")]
     AlbertRequest(#[from] reqwest::Error),
     #[error("could not create/load the supervision identity: {0}")]

@@ -23,8 +23,10 @@ fn s(v: &str) -> Value {
     Value::String(v.into())
 }
 
+/// `.0` counts install attempts; `.1` makes `install` fail (simulating the real
+/// `install_one` -> `RestoreNotApplied` -> `ProvisionError` the pipeline seam maps).
 #[derive(Clone, Default)]
-struct FakeHelper(Arc<AtomicUsize>);
+struct FakeHelper(Arc<AtomicUsize>, bool);
 
 #[async_trait]
 impl HelperInstaller for FakeHelper {
@@ -35,6 +37,11 @@ impl HelperInstaller for FakeHelper {
         _on_event: &(dyn Fn(InstallEvent) + Send + Sync),
     ) -> Result<(), ProvisionError> {
         self.0.fetch_add(1, Ordering::SeqCst);
+        if self.1 {
+            return Err(ProvisionError::Idevice(
+                "helper install failed: sparse restore completed but Tips.app still holds the stock app; the helper did not land".into(),
+            ));
+        }
         Ok(())
     }
 }
@@ -426,6 +433,24 @@ async fn stage_b_fails_fast_when_not_at_home() {
     assert!(stages.is_empty());
     assert_eq!(rig.helper.0.load(Ordering::SeqCst), 0);
     assert_eq!(rig.readiness.calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn stage_b_propagates_helper_install_failure() {
+    let mut rig = Rig::new().await;
+    rig.mock.state().supervised = true;
+    // The helper install fails the way install_one does when the restore did not
+    // land (RestoreNotApplied, surfaced as ProvisionError by the pipeline seam).
+    rig.helper = FakeHelper(Arc::new(AtomicUsize::new(0)), true);
+    let (r, stages) = rig.run_b(rig.config()).await;
+    // The failure propagates straight out of Stage B.
+    assert!(matches!(r, Err(ProvisionError::Idevice(_))), "{r:?}");
+    // The install was attempted (and failed), then aborted before success:
+    // InstallingHelper was emitted, but postflight and Done never ran.
+    assert_eq!(rig.helper.0.load(Ordering::SeqCst), 1);
+    assert!(stages.contains(&ProvisionStage::InstallingHelper));
+    assert!(!stages.contains(&ProvisionStage::Postflight));
+    assert!(!stages.contains(&ProvisionStage::Done));
 }
 
 #[tokio::test]

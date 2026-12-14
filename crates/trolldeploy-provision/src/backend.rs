@@ -84,6 +84,26 @@ fn mc(e: IdeviceError) -> ProvisionError {
     ProvisionError::McInstallFailed(e.to_string())
 }
 
+/// Resolve `udid` through usbmuxd into a provider that a [`RealBackend`] can borrow.
+///
+/// Every call yields an independent provider, so Stage B builds a fresh one after
+/// the Stage A reboot (the old connection does not survive it).
+pub async fn connect_provider(
+    udid: &str,
+) -> Result<idevice::provider::UsbmuxdProvider, ProvisionError> {
+    let addr = UsbmuxdAddr::from_env_var()
+        .map_err(|e| ProvisionError::Idevice(format!("invalid USBMUXD_SOCKET_ADDRESS: {e}")))?;
+    let mut conn = addr
+        .connect(0)
+        .await
+        .map_err(|e| ProvisionError::Idevice(format!("cannot reach usbmuxd: {e}")))?;
+    let dev = conn
+        .get_device(udid)
+        .await
+        .map_err(|e| ProvisionError::Idevice(format!("device {udid} not found: {e}")))?;
+    Ok(dev.to_provider(addr, "trolldeploy-provision"))
+}
+
 /// idevice-backed implementation of the three seams.
 pub struct RealBackend<'p> {
     pub lockdown: RealLockdown<'p>,

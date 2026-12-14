@@ -45,8 +45,7 @@ pub enum ProvisionState {
     },
 }
 
-/// Events shared between the panel and the worker (Task 16).
-#[allow(dead_code)] // constructed by the Task 16 worker
+/// Events shared between the panel and the worker.
 #[derive(Debug, Clone)]
 pub enum ProvisionEvent {
     GateProbed(SetupGate),
@@ -59,8 +58,16 @@ pub enum ProvisionEvent {
     Failed(String),
 }
 
+fn yes_no(b: bool) -> &'static str {
+    if b {
+        "yes"
+    } else {
+        "no"
+    }
+}
+
 fn summarize(report: &ProvisionReport) -> String {
-    let yn = |b: bool| if b { "yes" } else { "no" };
+    let yn = yes_no;
     format!(
         "Activated: {}; supervised: {}; Wi-Fi profile: {}; update deferral: {}; helper installed: {}",
         yn(report.activated),
@@ -69,6 +76,15 @@ fn summarize(report: &ProvisionReport) -> String {
         yn(report.deferral_installed),
         yn(report.helper_installed),
     )
+}
+
+impl ProvisionState {
+    /// True while a flow is running or awaiting the operator's tap, so a fresh
+    /// gate probe must not disturb it (post-Stage-A the device reads "activated").
+    #[must_use]
+    pub fn is_busy(&self) -> bool {
+        is_active(self) || matches!(self, Self::AwaitingResume { .. })
+    }
 }
 
 /// Whether banner consent stands in `state`.
@@ -151,9 +167,15 @@ pub fn apply_event(state: &mut ProvisionState, event: ProvisionEvent) {
                 summary: "Provisioning finished.".to_owned(),
             }),
         },
-        (cur, ProvisionEvent::StageAComplete(_)) if is_active(cur) => Some(S::AwaitingResume {
-            instruction: ONE_TAP_INSTRUCTION.to_owned(),
-        }),
+        (cur, ProvisionEvent::StageAComplete(report)) if is_active(cur) => {
+            Some(S::AwaitingResume {
+                instruction: format!(
+                    "Supervised: {}; Wi-Fi profile: {}. {ONE_TAP_INSTRUCTION}",
+                    yes_no(report.supervised),
+                    yes_no(report.wifi_installed),
+                ),
+            })
+        }
         (S::AwaitingResume { .. }, ProvisionEvent::Resume) => Some(S::InstallingHelper),
         (cur, ProvisionEvent::Done(report)) if is_active(cur) => Some(S::Done {
             summary: summarize(&report),
@@ -165,24 +187,12 @@ pub fn apply_event(state: &mut ProvisionState, event: ProvisionEvent) {
     }
 }
 
-/// Worker boundary; Task 16 implements it over Stage A / Stage B.
+/// Worker boundary; implemented over Stage A / Stage B by the provision worker.
 pub trait ProvisionWorker {
     /// Stage A: supervise + reboot, optionally pushing the named saved Wi-Fi.
-    fn start(&self, udid: &str, ssid: Option<&str>);
+    fn start(&self, udid: &str, ssid: Option<&str>, consent: bool);
     /// Stage B (`--resume`): install the helper after the one device tap.
-    fn resume(&self, udid: &str);
-}
-
-/// Placeholder worker until Task 16 wires the real orchestration.
-pub struct StubProvisionWorker;
-
-impl ProvisionWorker for StubProvisionWorker {
-    fn start(&self, udid: &str, ssid: Option<&str>) {
-        tracing::info!(udid, ?ssid, "provision start requested (worker not wired)");
-    }
-    fn resume(&self, udid: &str) {
-        tracing::info!(udid, "provision resume requested (worker not wired)");
-    }
+    fn resume(&self, udid: &str, ssid: Option<&str>);
 }
 
 /// UI-only panel state (the flow state lives in `AppState::provision`).
@@ -304,7 +314,11 @@ impl ProvisionPanel {
                     .clicked()
                 {
                     apply_event(&mut state.provision, ProvisionEvent::Start);
-                    worker.start(udid, self.ssid.as_deref());
+                    // The reducer is the consent authority: dispatch only if it
+                    // actually moved into the provisioning state.
+                    if state.provision == ProvisionState::Activating {
+                        worker.start(udid, self.ssid.as_deref(), self.consent);
+                    }
                 }
                 if !self.consent {
                     ui.label(
@@ -319,7 +333,7 @@ impl ProvisionPanel {
                 ui.label(instruction);
                 if ui.button("Continue").clicked() {
                     apply_event(&mut state.provision, ProvisionEvent::Resume);
-                    worker.resume(udid);
+                    worker.resume(udid, self.ssid.as_deref());
                 }
             }
             ProvisionState::Done { summary } => {

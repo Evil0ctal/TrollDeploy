@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use trolldeploy_core::doctor::CheckRecord;
 use trolldeploy_core::transport::usbmux::{ConnectionType, DeviceInfo};
+use trolldeploy_provision::types::SetupGate;
 
 use crate::provision_panel::{
     apply_event as apply_provision_event, ProvisionEvent, ProvisionState,
@@ -166,10 +167,19 @@ pub enum UiEvent {
     BatchItemDone(BatchResult),
     /// The batch finished all its work (success or partial).
     BatchFinished,
-    #[allow(dead_code)] // emitted by the Task 16 worker
     /// Provision-flow event (emitted by the provision worker).
     Provision(ProvisionEvent),
+    /// Setup-Buddy gate + iOS support probe for `udid` resolved.
+    SetupGate {
+        udid: String,
+        gate: SetupGate,
+        ios_ok: bool,
+    },
 }
+
+/// Shown when the selected device is outside the supported iOS window.
+pub const UNSUPPORTED_IOS_MESSAGE: &str =
+    "This iOS version is not supported. Provisioning works on iOS 15.2 through 17.0.x.";
 
 /// Upper bound on the log buffer per device, in lines.
 ///
@@ -307,6 +317,19 @@ impl AppState {
                 self.batch_running = false;
             }
             UiEvent::Provision(ev) => apply_provision_event(&mut self.provision, ev),
+            UiEvent::SetupGate { udid, gate, ios_ok } => {
+                // Stale probe for a device that is no longer selected, or a probe
+                // landing mid-flow, must not touch the panel.
+                if self.selected.as_deref() != Some(udid.as_str()) || self.provision.is_busy() {
+                    return;
+                }
+                let ev = if ios_ok {
+                    ProvisionEvent::GateProbed(gate)
+                } else {
+                    ProvisionEvent::Failed(UNSUPPORTED_IOS_MESSAGE.to_owned())
+                };
+                apply_provision_event(&mut self.provision, ev);
+            }
         }
     }
 
@@ -407,6 +430,43 @@ mod tests {
             udid: udid.to_string(),
             connection_type: ConnectionType::Usb,
         }
+    }
+
+    #[test]
+    fn setup_gate_event_blocks_activated_selected_device_only() {
+        use crate::provision_panel::ProvisionState;
+        let gate = || SetupGate::AlreadyActivated("Activated".into());
+        let mut s = AppState {
+            selected: Some("A".into()),
+            ..Default::default()
+        };
+        s.apply(UiEvent::SetupGate {
+            udid: "B".into(),
+            gate: gate(),
+            ios_ok: true,
+        });
+        assert_eq!(s.provision, ProvisionState::AwaitingConsent);
+        s.apply(UiEvent::SetupGate {
+            udid: "A".into(),
+            gate: gate(),
+            ios_ok: true,
+        });
+        assert!(matches!(s.provision, ProvisionState::GateBlocked { .. }));
+    }
+
+    #[test]
+    fn setup_gate_event_unsupported_ios_fails() {
+        use crate::provision_panel::ProvisionState;
+        let mut s = AppState {
+            selected: Some("A".into()),
+            ..Default::default()
+        };
+        s.apply(UiEvent::SetupGate {
+            udid: "A".into(),
+            gate: SetupGate::FreshUnactivated,
+            ios_ok: false,
+        });
+        assert!(matches!(s.provision, ProvisionState::Failed { .. }));
     }
 
     #[test]

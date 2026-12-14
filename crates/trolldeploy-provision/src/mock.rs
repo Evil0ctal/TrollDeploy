@@ -305,3 +305,79 @@ impl McInstallLike for MockMcInstall {
         Ok(g.supervised)
     }
 }
+
+/// Always-succeeding stand-ins for the three host-side orchestration seams, so a
+/// downstream crate's tests can build a [`ProvisionEnv`] without a device.
+struct NoopHelper;
+struct NoopRebooter;
+struct NoopReadiness;
+
+#[async_trait]
+impl crate::supervise::HelperInstaller for NoopHelper {
+    async fn install(
+        &self,
+        _udid: &str,
+        _opts: &trolldeploy_core::install::pipeline::InstallOptions,
+        _on_event: &(dyn Fn(trolldeploy_core::install::pipeline::InstallEvent) + Send + Sync),
+    ) -> Result<(), ProvisionError> {
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl crate::supervise::DeviceRebooter for NoopRebooter {
+    async fn reboot(&self, _udid: &str) -> Result<(), ProvisionError> {
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl crate::supervise::HomeReadiness for NoopReadiness {
+    async fn wait_until_home(
+        &self,
+        _udid: &str,
+        _app: &trolldeploy_core::transport::installation_proxy::AppSource,
+    ) -> Result<(), ProvisionError> {
+        Ok(())
+    }
+}
+
+/// A [`ProvisionEnv`](crate::supervise::ProvisionEnv) whose helper install, reboot and
+/// home-readiness wait all succeed immediately.
+#[must_use]
+pub fn noop_env(
+    pair_dir: std::path::PathBuf,
+    internet_url: String,
+) -> crate::supervise::ProvisionEnv {
+    crate::supervise::ProvisionEnv {
+        pair_dir,
+        internet_url,
+        helper: Box::new(NoopHelper),
+        rebooter: Box::new(NoopRebooter),
+        readiness: Box::new(NoopReadiness),
+    }
+}
+
+impl MockBackend {
+    /// An activated-but-unsupervised iOS 15.3.1 device still in Setup Assistant
+    /// (the "resumable" gate; keeps a provision run offline of albert POSTs).
+    #[must_use]
+    pub fn resumable_device() -> Self {
+        let m = Self::new();
+        m.set_value(
+            None,
+            "ActivationState",
+            plist::Value::String("Activated".into()),
+        );
+        m.set_value(
+            None,
+            "ProductVersion",
+            plist::Value::String("15.3.1".into()),
+        );
+        m.set_value(None, "BuildVersion", plist::Value::String("19D52".into()));
+        m.state()
+            .cloud_config
+            .insert("IsSupervised".into(), plist::Value::Boolean(false));
+        m
+    }
+}

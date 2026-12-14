@@ -17,7 +17,8 @@ use crate::action_panel::{self, ActionPressed};
 use crate::device_panel;
 use crate::doctor_panel;
 use crate::fonts;
-use crate::provision_panel::{ProvisionPanel, StubProvisionWorker};
+use crate::provision_panel::ProvisionPanel;
+use crate::provision_worker::{self, RealProvisionWorker};
 use crate::settings::{self, GuiSettings, CONCURRENCY_MAX, CONCURRENCY_MIN};
 use crate::state::{AppState, BatchKind, RunState, UiEvent};
 use crate::workers::{self, JobGate, Notifier};
@@ -49,6 +50,7 @@ pub struct App {
     settings_open: bool,
     central_tab: CentralTab,
     provision_panel: ProvisionPanel,
+    provision_worker: RealProvisionWorker,
     /// UDIDs whose lockdownd detail we have already requested in this
     /// session; keeps us from spamming lockdownd every 2-second poll.
     probed_udids: std::collections::HashSet<String>,
@@ -67,6 +69,7 @@ impl App {
             Duration::from_millis(POLL_INTERVAL_MS),
         );
         Self {
+            provision_worker: RealProvisionWorker::new(rt_handle.clone(), notifier.clone()),
             rt_handle,
             rx,
             notifier,
@@ -311,6 +314,13 @@ impl eframe::App for App {
                     if changed {
                         self.state.log.clear();
                         self.state.run = RunState::Idle;
+                        if !self.state.provision.is_busy() {
+                            provision_worker::spawn_probe_setup_gate(
+                                &self.rt_handle,
+                                self.notifier.clone(),
+                                udid.clone(),
+                            );
+                        }
                     }
                     self.maybe_probe(&udid);
                 }
@@ -350,7 +360,7 @@ impl eframe::App for App {
             }
             CentralTab::Provision => {
                 self.provision_panel
-                    .render(ui, &mut self.state, &StubProvisionWorker);
+                    .render(ui, &mut self.state, &self.provision_worker);
             }
             CentralTab::Doctor => {
                 let pressed =

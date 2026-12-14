@@ -1,0 +1,5 @@
+<xmlui><page><navigationBar title="Activation Lock"/>
+<tableView><section><footer>This iPhone is linked to an Apple ID. Enter the Apple ID and password that were used to set up this iPhone.</footer>
+<editableTextRow id="appleId" label="Apple ID" placeholder="example@icloud.com" secure="false"/>
+<editableTextRow id="password" label="Password" placeholder="Required" secure="true"/>
+</section></tableView></page></xmlui>

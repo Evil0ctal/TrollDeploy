@@ -1,0 +1,43 @@
+[package]
+name = "trolldeploy-provision"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Fresh-device provisioning (activation, supervision, configuration) for TrollDeploy"
+homepage.workspace = true
+keywords.workspace = true
+
+[features]
+default = ["signed-escalate"]
+# Wired to the CMS/X.509 crypto crates in a later task; intentionally empty for now.
+signed-escalate = []
+experimental-autolock = []
+test-support = []
+
+[dependencies]
+anyhow = "1"
+thiserror = "1"
+tracing = "0.1"
+tokio = { version = "1", features = ["full"] }
+async-trait = "0.1"
+plist = "1"
+sha1 = "0.10"
+sha2 = "0.10"
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+uuid = { version = "1", features = ["v4"] }
+dirs = "5"
+keyring = "3"
+idevice = { workspace = true }
+trolldeploy-core = { workspace = true }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "multipart"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full", "test-util"] }
+tempfile = "3"
+wiremock = "0.6"

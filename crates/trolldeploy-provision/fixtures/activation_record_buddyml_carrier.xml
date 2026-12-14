@@ -1,0 +1,4 @@
+<xmlui><page><navigationBar title="Carrier Terms"/>
+<tableView><section><footer>Please accept your carrier's terms and conditions to continue.</footer>
+<editableTextRow id="phoneNumber" label="Phone Number" placeholder="Required" secure="false"/>
+</section></tableView></page></xmlui>

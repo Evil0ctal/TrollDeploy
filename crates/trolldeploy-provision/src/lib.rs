@@ -10,9 +10,9 @@ pub mod doctor;
 pub mod error;
 pub mod mcinstall_wire;
 pub mod mobileconfig;
-pub mod oplog;
 #[cfg(feature = "test-support")]
 pub mod mock;
+pub mod oplog;
 pub mod restrictions;
 pub mod skipkeys;
 pub mod supervise;

@@ -251,13 +251,16 @@ impl ProvisionEnv {
 /// inputs `push_profiles` used in Stage A (the builders derive the identifier
 /// from the SSID / fixed seeds, so Stage B needs no handoff state — §4.3).
 fn profile_ids(config: &ProvisionConfig) -> (Option<String>, Option<String>) {
-    let wifi_id = config
-        .wifi
-        .as_ref()
-        .map(|net| build_wifi_profile(net, &config.organization).identifier().to_owned());
-    let deferral_id = config
-        .defer_updates_days
-        .map(|days| build_update_deferral_profile(days, &config.organization).identifier().to_owned());
+    let wifi_id = config.wifi.as_ref().map(|net| {
+        build_wifi_profile(net, &config.organization)
+            .identifier()
+            .to_owned()
+    });
+    let deferral_id = config.defer_updates_days.map(|days| {
+        build_update_deferral_profile(days, &config.organization)
+            .identifier()
+            .to_owned()
+    });
     (wifi_id, deferral_id)
 }
 
@@ -289,16 +292,20 @@ pub async fn provision_stage_a<F: FnMut(ProvisionStage) + Send>(
 
     let albert = AlbertClient::with_endpoints(config.albert.clone());
     progress(ProvisionStage::Preflight);
-    let pre = run_op("provision.preflight", secs(config.op_timeout_secs.max(60)), async {
-        Ok(preflight(
-            session,
-            &albert,
-            &env.pair_dir,
-            &env.internet_url,
-            &config.organization,
-        )
-        .await)
-    })
+    let pre = run_op(
+        "provision.preflight",
+        secs(config.op_timeout_secs.max(60)),
+        async {
+            Ok(preflight(
+                session,
+                &albert,
+                &env.pair_dir,
+                &env.internet_url,
+                &config.organization,
+            )
+            .await)
+        },
+    )
     .await?;
     if let Some(e) = pre.first_blocking {
         return Err(e);
@@ -310,7 +317,11 @@ pub async fn provision_stage_a<F: FnMut(ProvisionStage) + Send>(
             progress(ProvisionStage::Activating);
             run_op(
                 "provision.activate",
-                secs(config.op_timeout_secs.max(ACTIVATION_INFO_TIMEOUT_SECS + 60)),
+                secs(
+                    config
+                        .op_timeout_secs
+                        .max(ACTIVATION_INFO_TIMEOUT_SECS + 60),
+                ),
                 activate(session, &albert),
             )
             .await?;
@@ -323,7 +334,11 @@ pub async fn provision_stage_a<F: FnMut(ProvisionStage) + Send>(
             progress(ProvisionStage::Activating);
             run_op(
                 "provision.activate",
-                secs(config.op_timeout_secs.max(ACTIVATION_INFO_TIMEOUT_SECS + 60)),
+                secs(
+                    config
+                        .op_timeout_secs
+                        .max(ACTIVATION_INFO_TIMEOUT_SECS + 60),
+                ),
                 activate(session, &albert),
             )
             .await?;
@@ -395,7 +410,12 @@ pub async fn provision_stage_b<F: FnMut(ProvisionStage) + Send>(
     // fresh device fails fast instead of installing onto an unsupervised device.
     let t = secs(config.op_timeout_secs);
     run_op("resume.open", t, wire::open(&mut *session.mcinstall)).await?;
-    let supervised = run_op("resume.is_supervised", t, wire::is_supervised(&mut *session.mcinstall)).await?;
+    let supervised = run_op(
+        "resume.is_supervised",
+        t,
+        wire::is_supervised(&mut *session.mcinstall),
+    )
+    .await?;
     if !supervised {
         return Err(ProvisionError::ResumeNotSupervised);
     }
@@ -406,7 +426,8 @@ pub async fn provision_stage_b<F: FnMut(ProvisionStage) + Send>(
     run_op(
         "provision.wait_home",
         None,
-        env.readiness.wait_until_home(&config.udid, &config.install_options.app),
+        env.readiness
+            .wait_until_home(&config.udid, &config.install_options.app),
     )
     .await?;
 
@@ -428,16 +449,20 @@ pub async fn provision_stage_b<F: FnMut(ProvisionStage) + Send>(
     // the operator actually targeted (pinned --app honored).
     progress(ProvisionStage::Postflight);
     let (wifi_id, deferral_id) = profile_ids(&config);
-    let post = run_op("provision.postflight", secs(config.op_timeout_secs.max(60)), async {
-        Ok(postflight(
-            session,
-            wifi_id.as_deref(),
-            deferral_id.as_deref(),
-            &config.udid,
-            config.install_options.app.clone(),
-        )
-        .await)
-    })
+    let post = run_op(
+        "provision.postflight",
+        secs(config.op_timeout_secs.max(60)),
+        async {
+            Ok(postflight(
+                session,
+                wifi_id.as_deref(),
+                deferral_id.as_deref(),
+                &config.udid,
+                config.install_options.app.clone(),
+            )
+            .await)
+        },
+    )
     .await?;
     let passed = |name: &str| {
         post.iter()
@@ -472,16 +497,31 @@ async fn supervise_block(
     let t = secs(config.op_timeout_secs);
     run_op("supervise.open", t, wire::open(mc)).await?;
     run_op("supervise.flush", t, wire::flush(mc)).await?;
-    run_op("supervise.get_cloud_configuration#1", t, wire::get_cloud_configuration(mc)).await?;
+    run_op(
+        "supervise.get_cloud_configuration#1",
+        t,
+        wire::get_cloud_configuration(mc),
+    )
+    .await?;
     run_op("supervise.hello_host#1", t, wire::hello_host(mc)).await?;
     let cfg = build_cloud_configuration(
         SKIP_SETUP_IOS15_17,
         Some(identity.cert_for_cloud_config()),
         &config.organization,
     );
-    run_op("supervise.set_cloud_configuration", t, wire::set_cloud_configuration(mc, cfg)).await?;
+    run_op(
+        "supervise.set_cloud_configuration",
+        t,
+        wire::set_cloud_configuration(mc, cfg),
+    )
+    .await?;
     run_op("supervise.hello_host#2", t, wire::hello_host(mc)).await?;
-    run_op("supervise.get_cloud_configuration#2", t, wire::get_cloud_configuration(mc)).await?;
+    run_op(
+        "supervise.get_cloud_configuration#2",
+        t,
+        wire::get_cloud_configuration(mc),
+    )
+    .await?;
     run_op("supervise.hello_host#3", t, wire::hello_host(mc)).await
 }
 
@@ -495,16 +535,24 @@ async fn escalate(
     if config.signed_escalate {
         #[cfg(feature = "signed-escalate")]
         {
-            let challenge =
-                run_op("escalate.escalate_with_cert", t, mc.escalate_with_cert(&identity.cert_der))
-                    .await?;
+            let challenge = run_op(
+                "escalate.escalate_with_cert",
+                t,
+                mc.escalate_with_cert(&identity.cert_der),
+            )
+            .await?;
             let signed = crate::cms_escalate::sign_challenge(
                 &challenge,
                 &identity.cert_der,
                 &identity.key_pkcs8_der,
             )?;
             tracing::info!("escalate: challenge signed");
-            run_op("escalate.escalate_response", t, mc.escalate_response(&signed)).await?;
+            run_op(
+                "escalate.escalate_response",
+                t,
+                mc.escalate_response(&signed),
+            )
+            .await?;
             return run_op(
                 "escalate.proceed_with_keybag_migration",
                 t,
@@ -518,7 +566,12 @@ async fn escalate(
             return Err(ProvisionError::SignedEscalateUnavailable);
         }
     }
-    run_op("escalate.escalate_unsupervised", t, wire::escalate_unsupervised(mc)).await?;
+    run_op(
+        "escalate.escalate_unsupervised",
+        t,
+        wire::escalate_unsupervised(mc),
+    )
+    .await?;
     run_op("escalate.hello_host", t, wire::hello_host(mc)).await
 }
 
@@ -538,12 +591,29 @@ async fn push_profiles(
 
     let mut wifi_id = None;
     if let Some(net) = &config.wifi {
-        wifi_id = Some(push_one(mc, &build_wifi_profile(net, org), silent, secs, config.op_timeout_secs).await?);
+        wifi_id = Some(
+            push_one(
+                mc,
+                &build_wifi_profile(net, org),
+                silent,
+                secs,
+                config.op_timeout_secs,
+            )
+            .await?,
+        );
     }
     let mut deferral_id = None;
     if let Some(days) = config.defer_updates_days {
-        deferral_id =
-            Some(push_one(mc, &build_update_deferral_profile(days, org), silent, secs, config.op_timeout_secs).await?);
+        deferral_id = Some(
+            push_one(
+                mc,
+                &build_update_deferral_profile(days, org),
+                silent,
+                secs,
+                config.op_timeout_secs,
+            )
+            .await?,
+        );
     }
     // go-ios's `usbrestrictedmode` initialProfile is intentionally not pushed (N4).
     if config.try_autolock_never {
@@ -587,7 +657,12 @@ async fn push_one(
             ProvisionError::ProfileApprovalTimeout(timeout_secs)
         })??;
     tracing::info!(step = %step, "exit ok");
-    run_op("profiles.hello_host", secs(op_timeout_secs), wire::hello_host(mc)).await?;
+    run_op(
+        "profiles.hello_host",
+        secs(op_timeout_secs),
+        wire::hello_host(mc),
+    )
+    .await?;
     Ok(profile.identifier().to_owned())
 }
 

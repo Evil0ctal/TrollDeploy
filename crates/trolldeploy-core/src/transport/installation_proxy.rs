@@ -327,7 +327,13 @@ pub async fn wait_for_candidate(
     app: Option<String>,
     ceiling: u32,
 ) -> Result<SystemApp> {
-    wait_for_candidate_with(|| list_system_apps(h), app, ceiling, WAIT_FOR_CANDIDATE_DELAY).await
+    wait_for_candidate_with(
+        || list_system_apps(h),
+        app,
+        ceiling,
+        WAIT_FOR_CANDIDATE_DELAY,
+    )
+    .await
 }
 
 /// Poll `fetch` (the app-list source) until it yields a resolvable candidate.
@@ -430,8 +436,8 @@ mod tests {
     async fn wait_for_candidate_ceiling_exhausted_is_err_not_ok() {
         // A list that never produces a candidate exhausts the ceiling as a
         // retryable NoSuitableApp (the shape Stage B maps to "not at Home yet").
-        let result = wait_for_candidate_with(|| async { Ok(Vec::new()) }, None, 3, Duration::ZERO)
-            .await;
+        let result =
+            wait_for_candidate_with(|| async { Ok(Vec::new()) }, None, 3, Duration::ZERO).await;
         assert!(
             matches!(result, Err(Error::NoSuitableApp { .. })),
             "expected Err(NoSuitableApp), got {result:?}"

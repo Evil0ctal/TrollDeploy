@@ -192,7 +192,10 @@ mod tests {
     #[test]
     fn saved_wifi_debug_redacts_password() {
         let dbg = format!("{:?}", net_with_password());
-        assert!(!dbg.contains(SAMPLE_PASSWORD), "password leaked in Debug: {dbg}");
+        assert!(
+            !dbg.contains(SAMPLE_PASSWORD),
+            "password leaked in Debug: {dbg}"
+        );
         assert!(dbg.contains("<redacted>"), "no redaction marker: {dbg}");
         // Non-secret fields still render for diagnostics.
         assert!(dbg.contains("HomeNet"), "ssid missing from Debug: {dbg}");

@@ -297,7 +297,13 @@ async fn run_stage_b(
     let provider = connect_provider(udid).await?;
     let mut backend = RealBackend::new(&provider);
     let mut session = backend.session(udid);
-    provision_stage_b(&mut session, config, ProvisionEnv::production(), make_progress()).await
+    provision_stage_b(
+        &mut session,
+        config,
+        ProvisionEnv::production(),
+        make_progress(),
+    )
+    .await
 }
 
 /// Run `trolldeploy provision`; returns the process exit code.

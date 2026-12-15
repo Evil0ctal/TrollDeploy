@@ -428,7 +428,10 @@ async fn stage_b_fails_fast_when_not_at_home() {
     rig.readiness = FakeReadiness::not_at_home();
     rig.mock.state().supervised = true;
     let (r, stages) = rig.run_b(rig.config()).await;
-    assert!(matches!(r, Err(ProvisionError::DeviceNotAtHome(_))), "{r:?}");
+    assert!(
+        matches!(r, Err(ProvisionError::DeviceNotAtHome(_))),
+        "{r:?}"
+    );
     // Fails before the install; no stage progress and the helper is never touched.
     assert!(stages.is_empty());
     assert_eq!(rig.helper.0.load(Ordering::SeqCst), 0);
@@ -471,6 +474,12 @@ async fn resume_requires_supervised() {
 #[test]
 fn provision_config_defaults_to_baseline_escalate_and_no_autolock() {
     let d = ProvisionConfig::default();
-    assert!(!d.signed_escalate, "shipped default is the baseline escalate path");
-    assert!(!d.try_autolock_never, "auto-lock-never is never on by default");
+    assert!(
+        !d.signed_escalate,
+        "shipped default is the baseline escalate path"
+    );
+    assert!(
+        !d.try_autolock_never,
+        "auto-lock-never is never on by default"
+    );
 }

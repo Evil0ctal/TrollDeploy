@@ -152,18 +152,26 @@ impl<'p> RealLockdown<'p> {
         if self.session_started {
             return Ok(());
         }
-        run_op("lockdown.ensure_session", secs(DEFAULT_OP_TIMEOUT_SECS), async {
-            let pairing = run_op("lockdown.get_pairing_file", None, async {
-                self.provider.get_pairing_file().await.map_err(dev)
-            })
-            .await?;
-            run_op("lockdown.start_session", None, async {
-                self.client().await?.start_session(&pairing).await.map_err(dev)
-            })
-            .await?;
-            self.session_started = true;
-            Ok(())
-        })
+        run_op(
+            "lockdown.ensure_session",
+            secs(DEFAULT_OP_TIMEOUT_SECS),
+            async {
+                let pairing = run_op("lockdown.get_pairing_file", None, async {
+                    self.provider.get_pairing_file().await.map_err(dev)
+                })
+                .await?;
+                run_op("lockdown.start_session", None, async {
+                    self.client()
+                        .await?
+                        .start_session(&pairing)
+                        .await
+                        .map_err(dev)
+                })
+                .await?;
+                self.session_started = true;
+                Ok(())
+            },
+        )
         .await
     }
 
@@ -204,7 +212,11 @@ impl LockdownLike for RealLockdown<'_> {
         self.ensure_session().await?;
         let step = format!("lockdown.set_value({key})");
         run_op(&step, secs(DEFAULT_OP_TIMEOUT_SECS), async {
-            self.client().await?.set_value(key, value, None).await.map_err(dev)
+            self.client()
+                .await?
+                .set_value(key, value, None)
+                .await
+                .map_err(dev)
         })
         .await
     }
@@ -218,7 +230,11 @@ impl LockdownLike for RealLockdown<'_> {
         self.ensure_session().await?;
         let step = format!("lockdown.set_value_for_domain({domain}/{key})");
         run_op(&step, secs(DEFAULT_OP_TIMEOUT_SECS), async {
-            self.client().await?.set_value(key, value, Some(domain)).await.map_err(dev)
+            self.client()
+                .await?
+                .set_value(key, value, Some(domain))
+                .await
+                .map_err(dev)
         })
         .await
     }
@@ -244,9 +260,11 @@ impl<'p> RealActivation<'p> {
 #[async_trait]
 impl ActivationLike for RealActivation<'_> {
     async fn create_session_info(&mut self) -> Result<plist::Value, ProvisionError> {
-        run_op("activation.create_session_info", secs(DEFAULT_OP_TIMEOUT_SECS), async {
-            self.client.create_session_info().await.map_err(dev)
-        })
+        run_op(
+            "activation.create_session_info",
+            secs(DEFAULT_OP_TIMEOUT_SECS),
+            async { self.client.create_session_info().await.map_err(dev) },
+        )
         .await
     }
 
@@ -255,12 +273,16 @@ impl ActivationLike for RealActivation<'_> {
         handshake: &[u8],
         baseband_wait_count: Option<u32>,
     ) -> Result<plist::Value, ProvisionError> {
-        run_op("activation.create_tunnel1_activation_info", secs(ACTIVATION_INFO_TIMEOUT_SECS), async {
-            self.client
-                .create_tunnel1_activation_info(handshake, baseband_wait_count)
-                .await
-                .map_err(dev)
-        })
+        run_op(
+            "activation.create_tunnel1_activation_info",
+            secs(ACTIVATION_INFO_TIMEOUT_SECS),
+            async {
+                self.client
+                    .create_tunnel1_activation_info(handshake, baseband_wait_count)
+                    .await
+                    .map_err(dev)
+            },
+        )
         .await
     }
 
@@ -269,12 +291,16 @@ impl ActivationLike for RealActivation<'_> {
         record_xml: &[u8],
         headers: plist::Dictionary,
     ) -> Result<(), ProvisionError> {
-        run_op("activation.handle_activation_info_with_session", secs(DEFAULT_OP_TIMEOUT_SECS), async {
-            self.client
-                .handle_activation_info_with_session(record_xml, headers)
-                .await
-                .map_err(dev)
-        })
+        run_op(
+            "activation.handle_activation_info_with_session",
+            secs(DEFAULT_OP_TIMEOUT_SECS),
+            async {
+                self.client
+                    .handle_activation_info_with_session(record_xml, headers)
+                    .await
+                    .map_err(dev)
+            },
+        )
         .await
     }
 }
@@ -304,28 +330,42 @@ impl McInstallLike for RealMcInstall<'_> {
     /// A `start_service` failure here is the Setup-Buddy signal (service refused pre-"Set Up Manually").
     async fn open(&mut self) -> Result<(), ProvisionError> {
         let provider = self.provider;
-        let client = run_op("mcinstall.open(connect)", secs(DEFAULT_OP_TIMEOUT_SECS), async {
-            MCInstallClient::connect(provider)
-                .await
-                .map_err(|e| ProvisionError::McInstallUnavailableAtSetupBuddy(e.to_string()))
-        })
+        let client = run_op(
+            "mcinstall.open(connect)",
+            secs(DEFAULT_OP_TIMEOUT_SECS),
+            async {
+                MCInstallClient::connect(provider)
+                    .await
+                    .map_err(|e| ProvisionError::McInstallUnavailableAtSetupBuddy(e.to_string()))
+            },
+        )
         .await?;
         self.client = Some(client);
         Ok(())
     }
 
     async fn flush(&mut self) -> Result<(), ProvisionError> {
-        run_op("mcinstall.flush", secs(DEFAULT_OP_TIMEOUT_SECS), async { self.c()?.flush_config().await.map_err(mc) })
+        run_op("mcinstall.flush", secs(DEFAULT_OP_TIMEOUT_SECS), async {
+            self.c()?.flush_config().await.map_err(mc)
+        })
         .await
     }
 
     async fn hello_host(&mut self) -> Result<(), ProvisionError> {
-        run_op("mcinstall.hello_host", secs(DEFAULT_OP_TIMEOUT_SECS), async { self.c()?.hello_host().await.map_err(mc) })
+        run_op(
+            "mcinstall.hello_host",
+            secs(DEFAULT_OP_TIMEOUT_SECS),
+            async { self.c()?.hello_host().await.map_err(mc) },
+        )
         .await
     }
 
     async fn get_cloud_configuration(&mut self) -> Result<plist::Dictionary, ProvisionError> {
-        run_op("mcinstall.get_cloud_configuration", secs(DEFAULT_OP_TIMEOUT_SECS), async { self.c()?.get_cloud_configuration().await.map_err(mc) })
+        run_op(
+            "mcinstall.get_cloud_configuration",
+            secs(DEFAULT_OP_TIMEOUT_SECS),
+            async { self.c()?.get_cloud_configuration().await.map_err(mc) },
+        )
         .await
     }
 
@@ -333,52 +373,88 @@ impl McInstallLike for RealMcInstall<'_> {
         &mut self,
         cfg: plist::Dictionary,
     ) -> Result<(), ProvisionError> {
-        run_op("mcinstall.set_cloud_configuration", secs(DEFAULT_OP_TIMEOUT_SECS), async { self.c()?.set_cloud_configuration(cfg).await.map_err(mc) })
+        run_op(
+            "mcinstall.set_cloud_configuration",
+            secs(DEFAULT_OP_TIMEOUT_SECS),
+            async { self.c()?.set_cloud_configuration(cfg).await.map_err(mc) },
+        )
         .await
     }
 
     async fn escalate_unsupervised(&mut self) -> Result<(), ProvisionError> {
-        run_op("mcinstall.escalate_unsupervised", secs(DEFAULT_OP_TIMEOUT_SECS), async { self.c()?.escalate_unsupervised().await.map_err(mc) })
+        run_op(
+            "mcinstall.escalate_unsupervised",
+            secs(DEFAULT_OP_TIMEOUT_SECS),
+            async { self.c()?.escalate_unsupervised().await.map_err(mc) },
+        )
         .await
     }
 
     async fn escalate_with_cert(&mut self, cert_der: &[u8]) -> Result<Vec<u8>, ProvisionError> {
-        run_op("mcinstall.escalate_with_cert", secs(DEFAULT_OP_TIMEOUT_SECS), async { self.c()?.escalate_with_cert(cert_der).await.map_err(mc) })
+        run_op(
+            "mcinstall.escalate_with_cert",
+            secs(DEFAULT_OP_TIMEOUT_SECS),
+            async { self.c()?.escalate_with_cert(cert_der).await.map_err(mc) },
+        )
         .await
     }
 
     async fn escalate_response(&mut self, signed_der: &[u8]) -> Result<(), ProvisionError> {
-        run_op("mcinstall.escalate_response", secs(DEFAULT_OP_TIMEOUT_SECS), async { self.c()?.escalate_response(signed_der).await.map_err(mc) })
+        run_op(
+            "mcinstall.escalate_response",
+            secs(DEFAULT_OP_TIMEOUT_SECS),
+            async { self.c()?.escalate_response(signed_der).await.map_err(mc) },
+        )
         .await
     }
 
     async fn proceed_with_keybag_migration(&mut self) -> Result<(), ProvisionError> {
-        run_op("mcinstall.proceed_with_keybag_migration", secs(DEFAULT_OP_TIMEOUT_SECS), async { self.c()?.proceed_with_keybag_migration().await.map_err(mc) })
+        run_op(
+            "mcinstall.proceed_with_keybag_migration",
+            secs(DEFAULT_OP_TIMEOUT_SECS),
+            async { self.c()?.proceed_with_keybag_migration().await.map_err(mc) },
+        )
         .await
     }
 
     async fn add_profile(&mut self, bytes: &[u8]) -> Result<(), ProvisionError> {
-        run_op("mcinstall.add_profile", None, async { self.c()?.add_profile(bytes).await.map_err(mc) })
+        run_op("mcinstall.add_profile", None, async {
+            self.c()?.add_profile(bytes).await.map_err(mc)
+        })
         .await
     }
 
     async fn add_profile_silent(&mut self, bytes: &[u8]) -> Result<(), ProvisionError> {
-        run_op("mcinstall.add_profile_silent", None, async { self.c()?.add_profile_silent(bytes).await.map_err(mc) })
+        run_op("mcinstall.add_profile_silent", None, async {
+            self.c()?.add_profile_silent(bytes).await.map_err(mc)
+        })
         .await
     }
 
     async fn get_profile_list(&mut self) -> Result<Vec<InstalledProfile>, ProvisionError> {
-        run_op("mcinstall.get_profile_list", secs(DEFAULT_OP_TIMEOUT_SECS), async { self.c()?.get_profile_list().await.map_err(mc) })
+        run_op(
+            "mcinstall.get_profile_list",
+            secs(DEFAULT_OP_TIMEOUT_SECS),
+            async { self.c()?.get_profile_list().await.map_err(mc) },
+        )
         .await
     }
 
     async fn remove_profile(&mut self, identifier: &str) -> Result<(), ProvisionError> {
-        run_op("mcinstall.remove_profile", secs(DEFAULT_OP_TIMEOUT_SECS), async { self.c()?.remove_profile(identifier).await.map_err(mc) })
+        run_op(
+            "mcinstall.remove_profile",
+            secs(DEFAULT_OP_TIMEOUT_SECS),
+            async { self.c()?.remove_profile(identifier).await.map_err(mc) },
+        )
         .await
     }
 
     async fn is_supervised(&mut self) -> Result<bool, ProvisionError> {
-        run_op("mcinstall.is_supervised", secs(DEFAULT_OP_TIMEOUT_SECS), async { self.c()?.is_supervised().await.map_err(mc) })
+        run_op(
+            "mcinstall.is_supervised",
+            secs(DEFAULT_OP_TIMEOUT_SECS),
+            async { self.c()?.is_supervised().await.map_err(mc) },
+        )
         .await
     }
 }

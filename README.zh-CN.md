@@ -105,6 +105,40 @@ trolldeploy completions --shell zsh > ~/.zfunc/_trolldeploy
 
 支持 `bash`、`zsh`、`fish`、`elvish` 和 `powershell`。
 
+## 配置全新设备（监管 / supervise）
+
+`trolldeploy provision` 通过 USB 为全新或刚恢复出厂的 iOS 设备（尚未激活，仍停留在“你好”设置助理界面）完成初始配置：激活设备、将其置于监管状态、加入你指定的 Wi-Fi、推迟 iOS 软件更新，并安装 TrollStore helper，尽量减少人工操作。
+
+整个流程分为两个阶段，设备上需要点按且仅需点按一次。它不是零点按，也不是完全无需人工干预。
+
+1. **阶段 A：** 运行下面的命令。它会激活并监管设备，推送 Wi-Fi 与推迟更新描述文件，设置语言和时间，然后重启设备。
+
+   ```sh
+   trolldeploy provision <udid> --wifi-ssid <SSID> --i-understand-supervise-banner
+   ```
+
+2. **在设备上点按一次：** 在 Wi-Fi 界面点按一次“下一步”/“继续”，设备随后进入主屏幕。
+3. **阶段 B：** 运行下面的命令。它会安装 helper，并校验安装是否成功。
+
+   ```sh
+   trolldeploy provision --resume <udid>
+   ```
+
+Wi-Fi 密码从系统钥匙串读取，或通过 `--wifi-password-file <路径>` 提供。使用 `--no-wifi` 可跳过 Wi-Fi 描述文件。`--defer-updates-days <N>` 设置推迟天数（默认 90；设为 `0` 则不推送推迟描述文件）。
+
+**图形界面：** 打开 Provision 面板，选择设备和 Wi-Fi 网络，勾选同意复选框并点击 Provision；在设备上点按一次之后，再点击 Continue。
+
+**配置前请务必阅读：**
+
+- 监管会在“设置”中留下永久性的“由你的组织监管”横幅。该横幅只能通过抹掉设备（恢复出厂设置）移除，而抹掉设备也会一并清除 helper。不存在原地“取消监管”的方式。
+- 这是本地监管（类似 Apple Configurator），不是 MDM 或 ABM 注册。
+- “推迟更新”只是将 iOS 软件更新推迟最多 90 天，并不会禁用自动更新，也不会更改任何更新开关。
+- 它不会把自动锁定设为“永不”。
+- 仅适用于全新、未激活的设备。预检会拒绝任何已完成设置或已被监管的设备，且绝不会为了继续而抹掉设备。
+- 必须明确同意横幅提示：需传入 `--i-understand-supervise-banner`（图形界面提供同意复选框）。
+- 支持范围：iOS 15.2 至 17.0.x，与 TrollStore helper 的支持范围相同；不支持 iOS 18 及更高版本。
+- 已在运行 iOS 15.8.x 的真机上验证。范围内的其他版本预计可用，但尚未经过验证，详见[支持的设备](#支持的设备)。
+
 ## 真机冒烟测试（自托管 runner）
 
 `.github/workflows/real-device-smoke.yml` 是仅可手动触发（`workflow_dispatch`）的模板，会构建 CLI，并对真实 iPhone 依次执行安装、再次安装（应全部跳过）和卸载指引。它需要一台 Mac 上的自托管 runner，且至少连接一台已配对、已解锁的 iPhone（USB）。注意：它会为所有已连接设备安装 helper。

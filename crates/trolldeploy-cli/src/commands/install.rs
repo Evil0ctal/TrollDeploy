@@ -635,6 +635,11 @@ impl InstallSink<'_> {
 
     fn handle(&self, ev: InstallEvent) {
         let em = self.ctx.emitter.as_ref();
+        // Single source of truth for the probe-phase log line: the match arms
+        // below never log it themselves.
+        if let Some(line) = probe_phase_log_line(&ev) {
+            log_plain(self.ctx, self.batch_mode, self.udid, line);
+        }
         match ev {
             InstallEvent::PairCheck { paired } => {
                 self.stage("checking pairing");
@@ -658,16 +663,10 @@ impl InstallSink<'_> {
             InstallEvent::ProbeResult { already_installed } => {
                 self.stage("probing helper");
                 em.emit(self.udid, Event::ProbeResult { already_installed });
-                if already_installed {
-                    // Only reached when --reinstall is set; the skipped
-                    // branch below never fires in that case.
-                    log_plain(
-                        self.ctx,
-                        self.batch_mode,
-                        self.udid,
-                        "probe: already installed; proceeding under --reinstall",
-                    );
-                }
+            }
+            InstallEvent::ReinstallProceeding => {
+                // Log line comes from `probe_phase_log_line` above.
+                self.stage("reinstalling helper");
             }
             InstallEvent::ProbeFailed { message } => {
                 // Fail-open per Design §7.2a.
@@ -713,7 +712,47 @@ impl InstallSink<'_> {
                 // output surface stable.
                 self.stage("rebooting device");
             }
+            InstallEvent::RestoreVerified {
+                bundle_name,
+                confirmed,
+            } => {
+                // Machine-readable signal for `--json` consumers so an
+                // unverified install is distinguishable from a confirmed one
+                // (no-op outside JSON mode).
+                em.emit(self.udid, Event::RestoreVerified { confirmed });
+                if confirmed {
+                    self.stage("verified helper landed");
+                    log_plain(
+                        self.ctx,
+                        self.batch_mode,
+                        self.udid,
+                        &format!("verified: helper is present in {bundle_name}"),
+                    );
+                } else {
+                    log_persistent(
+                        self.ctx,
+                        self.batch_mode,
+                        self.udid,
+                        &format!(
+                            "warning: could not confirm the helper landed in {bundle_name}; proceeding"
+                        ),
+                    );
+                }
+            }
         }
+    }
+}
+
+/// Log line for `--reinstall` bypassing the install probe. Emitted only from
+/// [`InstallEvent::ReinstallProceeding`], never from a probe result.
+const REINSTALL_PROCEEDING_MSG: &str = "proceeding under --reinstall (probe bypassed)";
+
+/// Plain-log line a probe-phase event produces, if any. Called by
+/// [`InstallSink::handle`] for every event, so this is the real dispatch path.
+fn probe_phase_log_line(ev: &InstallEvent) -> Option<&'static str> {
+    match ev {
+        InstallEvent::ReinstallProceeding => Some(REINSTALL_PROCEEDING_MSG),
+        _ => None,
     }
 }
 
@@ -753,6 +792,24 @@ fn log_persistent(ctx: &Ctx, batch_mode: bool, udid: &str, msg: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_run_does_not_log_proceeding_under_reinstall() {
+        // A plain already-installed run emits ProbeResult then Skipped; neither
+        // may produce the "proceeding under --reinstall" line.
+        for ev in [
+            InstallEvent::ProbeResult {
+                already_installed: true,
+            },
+            InstallEvent::SkippedAlreadyInstalled {
+                bundle_name: "Tips.app".into(),
+            },
+        ] {
+            assert_eq!(probe_phase_log_line(&ev), None);
+        }
+        let line = probe_phase_log_line(&InstallEvent::ReinstallProceeding).unwrap();
+        assert!(line.contains("proceeding under --reinstall"));
+    }
 
     #[test]
     fn short_udid_truncates_to_seven() {

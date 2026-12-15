@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>PayloadType</key>
+	<string>Configuration</string>
+	<key>PayloadVersion</key>
+	<integer>1</integer>
+	<key>PayloadIdentifier</key>
+	<string>com.apple.wifi.managed.Home-WiFi</string>
+	<key>PayloadUUID</key>
+	<string>0A56FD19-C5CD-DE6F-4234-B1A8266F4B79</string>
+	<key>PayloadDisplayName</key>
+	<string>Wi-Fi (Home WiFi!)</string>
+	<key>PayloadOrganization</key>
+	<string>TrollDeploy</string>
+	<key>PayloadContent</key>
+	<array>
+		<dict>
+			<key>AutoJoin</key>
+			<true/>
+			<key>EncryptionType</key>
+			<string>WPA</string>
+			<key>HIDDEN_NETWORK</key>
+			<false/>
+			<key>SSID_STR</key>
+			<string>Home WiFi!</string>
+			<key>Password</key>
+			<string>hunter2</string>
+			<key>PayloadDisplayName</key>
+			<string>Wi-Fi</string>
+			<key>PayloadIdentifier</key>
+			<string>com.apple.wifi.managed.Home-WiFi</string>
+			<key>PayloadType</key>
+			<string>com.apple.wifi.managed</string>
+			<key>PayloadUUID</key>
+			<string>DFD072EB-4EB8-686F-FAA0-9FA163266E67</string>
+			<key>PayloadVersion</key>
+			<integer>1</integer>
+		</dict>
+	</array>
+</dict>
+</plist>

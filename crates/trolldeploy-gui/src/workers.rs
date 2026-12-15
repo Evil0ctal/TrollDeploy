@@ -193,10 +193,21 @@ pub fn format_install_event(ev: &InstallEvent) -> String {
         InstallEvent::SkippedAlreadyInstalled { bundle_name } => {
             format!("[skip] helper already installed in {bundle_name}")
         }
+        InstallEvent::ReinstallProceeding => {
+            "[probe] skipped under reinstall; proceeding to restore".to_string()
+        }
         InstallEvent::Unsupported { message } => format!("[unsupported] {message}"),
         InstallEvent::RestoreStart => "[restore] sending sparse MobileBackup2".to_string(),
         InstallEvent::RestoreComplete => "[restore] device accepted restore".to_string(),
         InstallEvent::Rebooting => "[reboot] requested device restart".to_string(),
+        InstallEvent::RestoreVerified {
+            bundle_name,
+            confirmed: true,
+        } => format!("[verify] helper confirmed in {bundle_name}"),
+        InstallEvent::RestoreVerified {
+            bundle_name,
+            confirmed: false,
+        } => format!("[verify] could not confirm helper in {bundle_name}; proceeding"),
     }
 }
 
@@ -309,16 +320,7 @@ async fn probe_helper(udid: &str, app: AppSource) -> ProbeStatus {
 
 async fn probe_helper_inner(udid: &str, app: AppSource) -> Result<bool, Error> {
     let h = usbmux::connect(udid).await?;
-    // Short-circuit on sentinel: cheaper and avoids resolve failures when
-    // the chosen vector has already been overwritten by the helper itself.
     let apps = installation_proxy::list_system_apps(&h).await?;
-    if apps.iter().any(|a| {
-        a.bundle_identifier
-            .as_deref()
-            .is_some_and(|id| HELPER_SENTINEL_BUNDLE_IDS.contains(&id))
-    }) {
-        return Ok(true);
-    }
     let target = installation_proxy::resolve_target(&apps, app)?;
     probe::probe_installed(&h, target).await
 }
@@ -476,9 +478,34 @@ async fn run_batch_uninstall_one(notifier: &Notifier, udid: String) {
 pub fn spawn_doctor(handle: &tokio::runtime::Handle, notifier: Notifier) -> JoinHandle<()> {
     notifier.emit(UiEvent::DoctorStarted);
     handle.spawn(async move {
-        let records = doctor::run_checks().await;
+        let mut records = doctor::run_checks().await;
+        records.extend(supervise_records().await);
         notifier.emit(UiEvent::DoctorResults(records));
     })
+}
+
+/// Phase 5 supervise preflight for each attached device (advisory rows).
+async fn supervise_records() -> Vec<doctor::CheckRecord> {
+    use trolldeploy_core::transport::usbmux;
+    let Ok(devices) = usbmux::list().await else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for d in devices {
+        let tag: String = d.udid.chars().take(8).collect();
+        match trolldeploy_provision::doctor::live_preflight(&d.udid, "your organization").await {
+            Ok(report) => out.extend(report.records.into_iter().map(|mut r| {
+                r.name = format!("supervise [{tag}] {}", r.name);
+                r
+            })),
+            Err(e) => out.push(doctor::CheckRecord {
+                name: format!("supervise [{tag}] preflight"),
+                status: doctor::CheckStatus::Skip,
+                hint: Some(e.to_string()),
+            }),
+        }
+    }
+    out
 }
 
 #[derive(Debug, Clone, Copy)]

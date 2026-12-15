@@ -5,6 +5,8 @@
 
 mod checks;
 
+pub use checks::{check_ios_version, check_ios_version_str};
+
 use serde::Serialize;
 
 use crate::transport::usbmux::{self, DeviceInfo};

@@ -15,8 +15,11 @@ mod app;
 mod device_panel;
 mod doctor_panel;
 mod fonts;
+mod provision_panel;
+mod provision_worker;
 mod settings;
 mod state;
+mod wifi_store;
 mod workers;
 
 use eframe::egui;

@@ -15,6 +15,40 @@ use crate::transport::usbmux::{self, DeviceInfo};
 const MIN_FREE_BYTES: u64 = 100 * 1024 * 1024;
 const HEAD_TIMEOUT: Duration = Duration::from_secs(5);
 
+const IOS_NAME: &str = "iOS version window";
+const IOS_HINT: &str = "supported: iOS 15.2-16.6.x, 16.7 (20H18) and 17.0 (21A326/7/9, 21A331); iOS 17.0.1+ and 18+ are not supported";
+
+/// Pure check on a bare version string (build unknown). Defers to the transport window logic.
+#[must_use]
+pub fn check_ios_version_str(version: &str) -> CheckRecord {
+    if lockdown::version_may_be_supported(version) {
+        rec(IOS_NAME, CheckStatus::Pass, Some(format!("iOS {version}")))
+    } else {
+        rec(
+            IOS_NAME,
+            CheckStatus::Fail,
+            Some(format!("iOS {version} is outside the window; {IOS_HINT}")),
+        )
+    }
+}
+
+/// Exact check using the device's version and build (uses `is_supported`).
+#[must_use]
+pub fn check_ios_version(v: &lockdown::DeviceValues) -> CheckRecord {
+    match lockdown::is_supported(v) {
+        Ok(()) => rec(
+            IOS_NAME,
+            CheckStatus::Pass,
+            Some(format!("iOS {} ({})", v.product_version, v.build_version)),
+        ),
+        Err(e) => rec(
+            IOS_NAME,
+            CheckStatus::Fail,
+            Some(format!("{e}; {IOS_HINT}")),
+        ),
+    }
+}
+
 pub(super) async fn check_release_url() -> CheckRecord {
     const NAME: &str = "helper release URL";
     let hint = Some("check network / proxy settings".to_owned());

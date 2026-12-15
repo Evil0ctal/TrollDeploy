@@ -5,6 +5,8 @@
 
 use std::io::IsTerminal;
 use trolldeploy_core::doctor::{has_failures, run_checks, CheckRecord, CheckStatus};
+use trolldeploy_core::transport::usbmux;
+use trolldeploy_provision::doctor::live_preflight;
 
 const ANSI_BOLD: &str = "\x1b[1m";
 const ANSI_RESET: &str = "\x1b[0m";
@@ -19,13 +21,40 @@ fn status_ansi(status: CheckStatus) -> &'static str {
 
 /// Run `trolldeploy doctor`; returns the process exit code.
 pub async fn run(json: bool) -> i32 {
-    let checks = run_checks().await;
+    let mut checks = run_checks().await;
+    // Exit code reflects the base checks only: the supervise preflight is advisory here
+    // (an already-activated device legitimately fails the Setup-Buddy gate).
+    let exit = i32::from(has_failures(&checks));
+    checks.extend(supervise_records().await);
     if json {
         println!("{}", serde_json::json!({ "checks": checks }));
     } else {
         print_table(&checks, std::io::stdout().is_terminal());
     }
-    i32::from(has_failures(&checks))
+    exit
+}
+
+/// Phase 5 supervise preflight for each attached device; empty when none is attached.
+async fn supervise_records() -> Vec<CheckRecord> {
+    let Ok(devices) = usbmux::list().await else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for d in devices {
+        let tag: String = d.udid.chars().take(8).collect();
+        match live_preflight(&d.udid, "your organization").await {
+            Ok(report) => out.extend(report.records.into_iter().map(|mut r| {
+                r.name = format!("supervise [{tag}] {}", r.name);
+                r
+            })),
+            Err(e) => out.push(CheckRecord {
+                name: format!("supervise [{tag}] preflight"),
+                status: CheckStatus::Skip,
+                hint: Some(e.to_string()),
+            }),
+        }
+    }
+    out
 }
 
 fn print_table(checks: &[CheckRecord], color: bool) {

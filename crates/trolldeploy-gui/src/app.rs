@@ -17,6 +17,8 @@ use crate::action_panel::{self, ActionPressed};
 use crate::device_panel;
 use crate::doctor_panel;
 use crate::fonts;
+use crate::provision_panel::ProvisionPanel;
+use crate::provision_worker::{self, RealProvisionWorker};
 use crate::settings::{self, GuiSettings, CONCURRENCY_MAX, CONCURRENCY_MIN};
 use crate::state::{AppState, BatchKind, RunState, UiEvent};
 use crate::workers::{self, JobGate, Notifier};
@@ -27,6 +29,7 @@ enum CentralTab {
     #[default]
     Actions,
     Doctor,
+    Provision,
 }
 
 const POLL_INTERVAL_MS: u64 = 2000;
@@ -46,6 +49,8 @@ pub struct App {
     settings: GuiSettings,
     settings_open: bool,
     central_tab: CentralTab,
+    provision_panel: ProvisionPanel,
+    provision_worker: RealProvisionWorker,
     /// UDIDs whose lockdownd detail we have already requested in this
     /// session; keeps us from spamming lockdownd every 2-second poll.
     probed_udids: std::collections::HashSet<String>,
@@ -63,16 +68,35 @@ impl App {
             notifier.clone(),
             Duration::from_millis(POLL_INTERVAL_MS),
         );
+        // Load the saved Wi-Fi networks once at start (another process, e.g. the
+        // CLI, may have created some). Failure is non-fatal: the panel shows the
+        // recorded message and the flow runs without a Wi-Fi profile.
+        let mut state = AppState::default();
+        crate::wifi_store::refresh_into(&mut state.saved_wifi, &mut state.wifi_error);
         Self {
+            provision_worker: RealProvisionWorker::new(rt_handle.clone(), notifier.clone()),
             rt_handle,
             rx,
             notifier,
             gate: JobGate::new(),
-            state: AppState::default(),
+            state,
             settings: settings::load(),
             settings_open: false,
             central_tab: CentralTab::default(),
+            provision_panel: ProvisionPanel::default(),
             probed_udids: std::collections::HashSet::new(),
+        }
+    }
+
+    /// Keep the Provision panel bound to the selected device while no flow is in
+    /// progress, probing the newly-bound device's Setup-Buddy gate. A busy flow
+    /// stays locked to its own device (see [`AppState::rebind_provision`]).
+    fn sync_provision_binding(&mut self) {
+        let Some(sel) = self.state.selected.clone() else {
+            return;
+        };
+        if self.state.rebind_provision(&sel) {
+            provision_worker::spawn_probe_setup_gate(&self.rt_handle, self.notifier.clone(), sel);
         }
     }
 
@@ -307,6 +331,11 @@ impl eframe::App for App {
                     if changed {
                         self.state.log.clear();
                         self.state.run = RunState::Idle;
+                        // Refresh saved Wi-Fi: another process may have changed it.
+                        crate::wifi_store::refresh_into(
+                            &mut self.state.saved_wifi,
+                            &mut self.state.wifi_error,
+                        );
                     }
                     self.maybe_probe(&udid);
                 }
@@ -327,6 +356,12 @@ impl eframe::App for App {
                 }
             });
 
+        // After the selection is settled this frame, keep the provision flow
+        // bound to it (unless a flow is mid-run). This also catches the case
+        // where an in-flight flow has just finished and the operator had
+        // already selected another device, so no device is ever stranded.
+        self.sync_provision_binding();
+
         egui::TopBottomPanel::bottom("bottom-bar").show(ctx, |ui| {
             self.render_bottom_bar(ui);
         });
@@ -335,6 +370,7 @@ impl eframe::App for App {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.central_tab, CentralTab::Actions, "Actions");
                 ui.selectable_value(&mut self.central_tab, CentralTab::Doctor, "Doctor");
+                ui.selectable_value(&mut self.central_tab, CentralTab::Provision, "Provision");
             });
         });
 
@@ -342,6 +378,10 @@ impl eframe::App for App {
             CentralTab::Actions => {
                 let pressed = action_panel::show(ui, &self.state);
                 self.handle_action(pressed);
+            }
+            CentralTab::Provision => {
+                self.provision_panel
+                    .render(ui, &mut self.state, &self.provision_worker);
             }
             CentralTab::Doctor => {
                 let pressed =

@@ -172,6 +172,19 @@ fn in_window(version: (u32, u32, u32), build: &str) -> bool {
     }
 }
 
+/// Whether `version` is inside the supported window for at least one build.
+///
+/// Used when only a version string is known (no `BuildVersion`); defers to the same
+/// window logic as [`is_supported`].
+#[must_use]
+pub fn version_may_be_supported(version: &str) -> bool {
+    parse_version(version).is_some_and(|ver| {
+        in_window(ver, "")
+            || in_window(ver, IOS_16_7_BUILD)
+            || IOS_17_0_BUILDS.iter().any(|b| in_window(ver, b))
+    })
+}
+
 /// Check the device against the supported iOS window.
 ///
 /// Accepted: 15.2 through 16.6.x, 16.7 only as build `20H18`, and 17.0 only

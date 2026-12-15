@@ -1,6 +1,7 @@
 [workspace]
 members = ["crates/*"]
-resolver = "2"
+exclude = ["vendor"]
+resolver = "3"
 
 [workspace.package]
 version = "0.3.1"
@@ -15,3 +16,11 @@ keywords = ["ios", "trollstore", "usb", "idevice", "installer"]
 [workspace.dependencies]
 # Version must match [workspace.package] version; bumped by release-please.
 trolldeploy-core = { path = "crates/trolldeploy-core", version = "0.3.1" }
+trolldeploy-provision = { path = "crates/trolldeploy-provision", version = "0.3.1" }
+idevice = { path = "vendor/idevice/idevice", default-features = false, features = ["ring", "usbmuxd", "installation_proxy", "mobilebackup2", "diagnostics_relay", "pair", "mobileactivationd", "mcinstall", "mcinstall-signed"] }
+
+# 2048-bit RSA keygen is glacial at opt-level 0 (supervision identity tests).
+[profile.dev.package.rsa]
+opt-level = 2
+[profile.dev.package.num-bigint-dig]
+opt-level = 2

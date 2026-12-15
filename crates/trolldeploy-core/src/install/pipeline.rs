@@ -573,7 +573,8 @@ mod tests {
         // false-negative: it verifies once the id flips.
         let seq = [stock_tips(), stock_tips(), helper_tips()];
         let calls = Cell::new(0usize);
-        let outcome = verify_restore_landed(U, true, seq.len() as u32, Duration::ZERO, || {
+        let attempts = u32::try_from(seq.len()).unwrap();
+        let outcome = verify_restore_landed(U, true, attempts, Duration::ZERO, || {
             let n = calls.get();
             calls.set(n + 1);
             let apps = seq[n].clone();

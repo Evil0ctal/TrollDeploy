@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/Evil0ctal/TrollDeploy/compare/v0.4.0...v0.5.0) (2026-12-15)
+
+
+### Features
+
+* **provision:** Phase 5 — supervise a fresh device + install the helper over USB ([0cf051a](https://github.com/Evil0ctal/TrollDeploy/commit/0cf051ae25a8802d798adca6a6886f3ab443b10e))
+
 ## [0.4.0](https://github.com/Evil0ctal/TrollDeploy/compare/v0.3.1...v0.4.0) (2026-12-12)
 
 

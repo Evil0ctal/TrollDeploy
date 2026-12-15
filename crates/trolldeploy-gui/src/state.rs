@@ -11,6 +11,11 @@ use std::time::{Duration, Instant};
 
 use trolldeploy_core::doctor::CheckRecord;
 use trolldeploy_core::transport::usbmux::{ConnectionType, DeviceInfo};
+use trolldeploy_provision::types::SetupGate;
+
+use crate::provision_panel::{
+    apply_event as apply_provision_event, ProvisionEvent, ProvisionState,
+};
 
 /// Per-run status of the right pane's install/uninstall flow.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -162,7 +167,19 @@ pub enum UiEvent {
     BatchItemDone(BatchResult),
     /// The batch finished all its work (success or partial).
     BatchFinished,
+    /// Provision-flow event (emitted by the provision worker).
+    Provision(ProvisionEvent),
+    /// Setup-Buddy gate + iOS support probe for `udid` resolved.
+    SetupGate {
+        udid: String,
+        gate: SetupGate,
+        ios_ok: bool,
+    },
 }
+
+/// Shown when the selected device is outside the supported iOS window.
+pub const UNSUPPORTED_IOS_MESSAGE: &str =
+    "This iOS version is not supported. Provisioning works on iOS 15.2 through 17.0.x.";
 
 /// Upper bound on the log buffer per device, in lines.
 ///
@@ -209,6 +226,18 @@ pub struct AppState {
     /// Terminal outcomes for the current or most-recent batch, in arrival
     /// order; the UI may sort by UDID at render time.
     pub batch_log: Vec<BatchResult>,
+    /// Provision panel flow state.
+    pub provision: ProvisionState,
+    /// Device the current provision flow is bound to. Scopes the flow so a
+    /// terminal `Done`/`Failed` for one device never strands another, and so a
+    /// resume dispatches to the device Stage A supervised, not the live
+    /// selection. `None` until a device is first selected.
+    pub provision_udid: Option<String>,
+    /// Saved Wi-Fi networks (metadata only; secrets stay in the keychain).
+    pub saved_wifi: Vec<crate::wifi_store::SavedWifiMeta>,
+    /// Last Wi-Fi load/add/remove error, shown in the Provision panel. Never
+    /// carries a password (the secret only ever reaches the keychain).
+    pub wifi_error: Option<String>,
 }
 
 impl AppState {
@@ -295,6 +324,20 @@ impl AppState {
             UiEvent::BatchFinished => {
                 self.batch_running = false;
             }
+            UiEvent::Provision(ev) => apply_provision_event(&mut self.provision, ev),
+            UiEvent::SetupGate { udid, gate, ios_ok } => {
+                // Stale probe for a device that is no longer selected, or a probe
+                // landing mid-flow, must not touch the panel.
+                if self.selected.as_deref() != Some(udid.as_str()) || self.provision.is_busy() {
+                    return;
+                }
+                let ev = if ios_ok {
+                    ProvisionEvent::GateProbed(gate)
+                } else {
+                    ProvisionEvent::Failed(UNSUPPORTED_IOS_MESSAGE.to_owned())
+                };
+                apply_provision_event(&mut self.provision, ev);
+            }
         }
     }
 
@@ -365,6 +408,15 @@ impl AppState {
         self.checked.retain(|u| present.contains(u.as_str()));
         self.probe_status
             .retain(|u, _| present.contains(u.as_str()));
+        // Drop a provision binding whose device unplugged, unless a flow is
+        // mid-run (then its worker surfaces the failure); otherwise the panel
+        // would keep showing a ghost device's flow.
+        if let Some(pu) = self.provision_udid.clone() {
+            if !present.contains(pu.as_str()) && !self.provision.is_busy() {
+                self.provision_udid = None;
+                self.provision = ProvisionState::default();
+            }
+        }
         self.devices = next;
     }
 
@@ -384,6 +436,22 @@ impl AppState {
         let sel = self.selected.as_deref()?;
         self.devices.iter().find(|d| d.udid == sel)
     }
+
+    /// Bind the provision flow to `udid` when no flow is in progress.
+    ///
+    /// Returns `true` when it (re)bound to a different device and reset the
+    /// flow, so the caller can refresh that device's Setup-Buddy gate. A flow
+    /// that is mid-run (`is_busy`) is left untouched: it stays locked to its own
+    /// device, so switching the list selection can neither strand a fresh device
+    /// nor hijack an in-flight flow (resume still targets the bound device).
+    pub fn rebind_provision(&mut self, udid: &str) -> bool {
+        if self.provision.is_busy() || self.provision_udid.as_deref() == Some(udid) {
+            return false;
+        }
+        self.provision = ProvisionState::default();
+        self.provision_udid = Some(udid.to_owned());
+        true
+    }
 }
 
 #[cfg(test)]
@@ -395,6 +463,90 @@ mod tests {
             udid: udid.to_string(),
             connection_type: ConnectionType::Usb,
         }
+    }
+
+    #[test]
+    fn setup_gate_event_blocks_activated_selected_device_only() {
+        use crate::provision_panel::ProvisionState;
+        let gate = || SetupGate::AlreadyActivated("Activated".into());
+        let mut s = AppState {
+            selected: Some("A".into()),
+            ..Default::default()
+        };
+        s.apply(UiEvent::SetupGate {
+            udid: "B".into(),
+            gate: gate(),
+            ios_ok: true,
+        });
+        assert_eq!(s.provision, ProvisionState::AwaitingConsent);
+        s.apply(UiEvent::SetupGate {
+            udid: "A".into(),
+            gate: gate(),
+            ios_ok: true,
+        });
+        assert!(matches!(s.provision, ProvisionState::GateBlocked { .. }));
+    }
+
+    #[test]
+    fn done_device_then_fresh_device_is_not_stranded() {
+        use crate::provision_panel::{ProvisionEvent, ProvisionState};
+        // Device A has been provisioned to completion.
+        let mut s = AppState {
+            selected: Some("A".into()),
+            provision_udid: Some("A".into()),
+            provision: ProvisionState::Done {
+                summary: "A's summary".into(),
+            },
+            ..Default::default()
+        };
+        // Operator selects a different, freshly-erased device B. The app rebinds
+        // the flow to B (it is not busy), resetting the stale Done state.
+        s.selected = Some("B".into());
+        assert!(s.rebind_provision("B"));
+        assert_eq!(s.provision_udid.as_deref(), Some("B"));
+        assert_eq!(s.provision, ProvisionState::default());
+        // B's gate probe then lands: a fresh device must be usable, not stranded.
+        s.apply(UiEvent::SetupGate {
+            udid: "B".into(),
+            gate: SetupGate::FreshUnactivated,
+            ios_ok: true,
+        });
+        assert_eq!(s.provision, ProvisionState::AwaitingConsent);
+        // And consent moves it to a provisionable state (no app restart needed).
+        apply_provision_event(&mut s.provision, ProvisionEvent::ConsentChanged(true));
+        assert_eq!(s.provision, ProvisionState::Idle);
+    }
+
+    #[test]
+    fn rebind_leaves_busy_flow_locked_to_its_device() {
+        use crate::provision_panel::ProvisionState;
+        let mut s = AppState {
+            selected: Some("A".into()),
+            provision_udid: Some("A".into()),
+            provision: ProvisionState::AwaitingResume {
+                instruction: "tap".into(),
+            },
+            ..Default::default()
+        };
+        // Selecting B mid-flow must not rebind or reset: A's resume still targets A.
+        assert!(!s.rebind_provision("B"));
+        assert_eq!(s.provision_udid.as_deref(), Some("A"));
+        assert!(matches!(s.provision, ProvisionState::AwaitingResume { .. }));
+    }
+
+    #[test]
+    fn setup_gate_event_unsupported_ios_fails() {
+        use crate::provision_panel::ProvisionState;
+        let mut s = AppState {
+            selected: Some("A".into()),
+            ..Default::default()
+        };
+        s.apply(UiEvent::SetupGate {
+            udid: "A".into(),
+            gate: SetupGate::FreshUnactivated,
+            ios_ok: false,
+        });
+        assert!(matches!(s.provision, ProvisionState::Failed { .. }));
     }
 
     #[test]

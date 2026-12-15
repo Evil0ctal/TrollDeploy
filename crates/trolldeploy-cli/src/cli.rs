@@ -44,6 +44,8 @@ pub enum Command {
     Uninstall(UninstallArgs),
     /// Diagnose the local environment and attached devices.
     Doctor,
+    /// Activate, supervise and configure a fresh iPhone at Setup Buddy, then install the helper.
+    Provision(crate::commands::provision::ProvisionArgs),
     /// Print shell completions to stdout.
     Completions(CompletionsArgs),
 }

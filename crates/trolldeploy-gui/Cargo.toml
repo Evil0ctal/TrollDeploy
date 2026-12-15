@@ -18,6 +18,7 @@ path = "src/main.rs"
 
 [dependencies]
 trolldeploy-core.workspace = true
+trolldeploy-provision.workspace = true
 # Pinned to the last 0.33 line that still fits MSRV 1.88; 0.34+ require
 # rustc 1.92+ and 0.36+ require 1.95. default-features=false drops wgpu and
 # accesskit; glow is the minimal renderer, wayland+x11 are required on
@@ -35,3 +36,17 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 dirs = "5"
 toml = "0.8"
 serde = { version = "1", features = ["derive"] }
+
+# Same backend wiring as trolldeploy-provision: without a native backend,
+# keyring 3 silently falls back to an in-memory mock and nothing persists.
+keyring = "3"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring = { version = "3", features = ["windows-native"] }
+
+[dev-dependencies]
+trolldeploy-provision = { workspace = true, features = ["test-support"] }
+tempfile = "3"

@@ -57,6 +57,20 @@ pub fn show(ui: &mut egui::Ui, running: bool, records: &[CheckRecord]) -> Doctor
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            // Supervision-banner disclosure is shown prominently, above the grid.
+            for rec in records.iter().filter(|r| is_banner_notice(r)) {
+                egui::Frame::group(ui.style()).show(ui, |ui| {
+                    ui.colored_label(
+                        egui::Color32::from_rgb(0xb8, 0x86, 0x0b),
+                        egui::RichText::new(format!(
+                            "Notice: {}",
+                            rec.hint.as_deref().unwrap_or_default()
+                        ))
+                        .strong(),
+                    );
+                });
+                ui.add_space(6.0);
+            }
             egui::Grid::new("doctor-grid")
                 .num_columns(3)
                 .striped(true)
@@ -66,7 +80,7 @@ pub fn show(ui: &mut egui::Ui, running: bool, records: &[CheckRecord]) -> Doctor
                     ui.strong("Status");
                     ui.strong("Detail");
                     ui.end_row();
-                    for rec in records {
+                    for rec in records.iter().filter(|r| !is_banner_notice(r)) {
                         ui.label(&rec.name);
                         render_badge(ui, rec.status);
                         ui.label(rec.hint.as_deref().unwrap_or("—"));
@@ -76,6 +90,10 @@ pub fn show(ui: &mut egui::Ui, running: bool, records: &[CheckRecord]) -> Doctor
         });
 
     pressed
+}
+
+fn is_banner_notice(rec: &CheckRecord) -> bool {
+    rec.name.ends_with("supervision banner")
 }
 
 fn render_badge(ui: &mut egui::Ui, status: CheckStatus) {

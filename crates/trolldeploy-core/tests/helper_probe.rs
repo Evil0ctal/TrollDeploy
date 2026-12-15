@@ -22,32 +22,55 @@ fn classify_apple_tips_as_not_installed() {
 }
 
 #[test]
-fn classify_sentinel_sibling_as_installed() {
+fn classify_orphan_sentinel_alone_is_not_installed() {
+    // Regression: a stale MBHelperApp orphan must not flip a stock Tips slot.
     assert!(!HELPER_SENTINEL_BUNDLE_IDS.is_empty());
     let apps = vec![
         mk(U, "Tips", "com.apple.tips"),
         mk("Applications", "MBHelperApp", HELPER_SENTINEL_BUNDLE_IDS[0]),
     ];
+    assert_eq!(classify(&apps, U), ProbeVerdict::NotInstalled);
+}
+
+#[test]
+fn classify_helper_in_container_is_installed() {
+    let apps = vec![mk(U, "Tips", "com.opa334.trollstorepersistencehelper")];
     assert_eq!(classify(&apps, U), ProbeVerdict::AlreadyInstalled);
 }
 
 #[test]
-fn classify_sentinel_overrides_stock_tips() {
-    let stock = vec![mk(U, "Tips", "com.apple.tips")];
-    assert_eq!(classify(&stock, U), ProbeVerdict::NotInstalled);
-    let mut with_sentinel = stock;
-    with_sentinel.push(mk("Applications", "MBHelperApp", "com.apple.MBHelperApp"));
-    assert_eq!(classify(&with_sentinel, U), ProbeVerdict::AlreadyInstalled);
+fn classify_stock_tips_is_not_installed() {
+    let apps = vec![mk(U, "Tips", "com.apple.tips")];
+    assert_eq!(classify(&apps, U), ProbeVerdict::NotInstalled);
 }
 
 #[test]
-fn classify_missing_container_as_ambiguous() {
+fn classify_empty_browse_is_ambiguous() {
     assert_eq!(classify(&[], U), ProbeVerdict::Ambiguous);
 }
 
 #[test]
-fn classify_unknown_bundle_id_as_ambiguous() {
-    let apps = vec![mk(U, "Tips", "com.example.unknown")];
+fn classify_missing_container_as_ambiguous() {
+    // Populated list, but nothing lives in the queried container.
+    let other = "22222222-2222-2222-2222-222222222222";
+    let apps = vec![mk(other, "Tips", "com.apple.tips")];
+    assert_eq!(classify(&apps, U), ProbeVerdict::Ambiguous);
+}
+
+#[test]
+fn classify_nonstock_in_wrong_container_is_not_installed() {
+    // A non-stock id in a different container must not leak a false positive.
+    let other = "22222222-2222-2222-2222-222222222222";
+    let apps = vec![
+        mk(other, "Pages", "com.example.helper"),
+        mk(U, "Tips", "com.apple.tips"),
+    ];
+    assert_eq!(classify(&apps, U), ProbeVerdict::NotInstalled);
+}
+
+#[test]
+fn classify_unknown_slot_name_as_ambiguous() {
+    let apps = vec![mk(U, "SomethingElse", "com.example.unknown")];
     assert_eq!(classify(&apps, U), ProbeVerdict::Ambiguous);
 }
 
